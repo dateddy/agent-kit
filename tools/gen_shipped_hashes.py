@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate tools/shipped_hashes.json: sha256 of every file the kit once shipped for a skill or command that
+"""Regenerate tools/shipped_hashes.json: sha256 of every file the kit once shipped for a skill, command or script that
 a later release removed. install.py compares a downstream copy against these hashes to decide whether a removed
 skill is unmodified (safe to delete) or edited by the user (kept, with a warning).
 
@@ -20,9 +20,11 @@ from pathlib import Path
 
 KIT = Path(__file__).resolve().parent.parent
 OUT = KIT / "tools" / "shipped_hashes.json"
-TAGS = ("kit-v3", "v0.3.0", "v0.3.1", "v0.3.2", "v0.4.0")
-REMOVED_SKILLS = ("crafting-prompts", "tracking-experiments", "grilling-designs", "managing-git")
-REMOVED_COMMANDS = ("grill.md",)  # templates/commands/<name> -> .claude/commands/<name>
+TAGS = ("kit-v3", "v0.3.0", "v0.3.1", "v0.3.2", "v0.4.0", "v0.5.0")
+REMOVED_SKILLS = ("crafting-prompts", "tracking-experiments", "grilling-designs", "managing-git",
+                  "writing-plans", "verifying-changes", "economizing-context")
+REMOVED_COMMANDS = ("grill.md", "task.md")  # templates/commands/<name> -> .claude/commands/<name>
+REMOVED_SCRIPTS = ("plan-step.sh",)  # scripts/<name> -> .agentkit/scripts/<name>
 
 
 def git(*args: str) -> bytes | None:
@@ -38,6 +40,7 @@ def main() -> int:
     argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     skills: dict[str, dict[str, set[str]]] = {n: {} for n in REMOVED_SKILLS}
     commands: dict[str, set[str]] = {n: set() for n in REMOVED_COMMANDS}
+    scripts: dict[str, set[str]] = {n: set() for n in REMOVED_SCRIPTS}
     seen = 0
     for tag in TAGS:
         if git("rev-parse", "--verify", "-q", tag) is None:
@@ -50,10 +53,11 @@ def main() -> int:
                 data = git("show", f"{tag}:{path}")
                 if data is not None:
                     skills[name].setdefault(path.split("/", 2)[2], set()).add(digest(data))
-        for name in REMOVED_COMMANDS:
-            data = git("show", f"{tag}:templates/commands/{name}")
-            if data is not None:
-                commands[name].add(digest(data))
+        for names, folder, out in ((REMOVED_COMMANDS, "templates/commands", commands), (REMOVED_SCRIPTS, "scripts", scripts)):
+            for name in names:
+                data = git("show", f"{tag}:{folder}/{name}")
+                if data is not None:
+                    out[name].add(digest(data))
     if not seen:
         print("BLOCK: none of the release tags exist here; run `git fetch --tags`", file=sys.stderr)
         return 1
@@ -62,6 +66,7 @@ def main() -> int:
         "tags": [t for t in TAGS],
         "skills": {n: {p: sorted(h) for p, h in sorted(files.items())} for n, files in skills.items()},
         "commands": {n: sorted(h) for n, h in commands.items()},
+        "scripts": {n: sorted(h) for n, h in scripts.items()},
     }
     OUT.write_bytes((json.dumps(doc, indent=1, sort_keys=True) + chr(10)).encode("utf-8"))  # LF on every OS (.gitattributes eol=lf)
     print(f"OK: {OUT.relative_to(KIT)} from {seen} tag(s): "

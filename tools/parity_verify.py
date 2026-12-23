@@ -198,7 +198,8 @@ def normalise(rc: int, out: str, err: str, calls: str, mode: str, repo: Path) ->
             verdict = line.split(" - ")[0]
             cur = None
         elif cur and line.strip():
-            blocks[cur].add(line.strip())
+            # 0.6.0 has no `--step` flag to offer (plan-step.sh is gone), so its hint is one clause shorter
+            blocks[cur].add(line.strip().replace("Run pl apply, or pass --step N.", "Run pl apply."))
         elif line.startswith(("WARN deprecated", "format ", "typecheck ", "integrity ")):
             cur = None
     blocks = {k: sorted(v) for k, v in blocks.items() if k in OLD_ROWS}

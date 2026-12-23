@@ -20,7 +20,8 @@ notes/knowledge.md        repo and environment facts, one line each, committed; 
 |---|---|
 | First use in a repo | `nt init` |
 | Session start / resuming / new chat | `nt brief` — read it instead of re-exploring the repo |
-| Starting a task (after creating its branch) | `nt task --goal "<outcome>" --plan "<step>" --plan "<step>"` |
+| Starting a planned task (on its branch) | `pl apply` creates the note from the plan |
+| Starting a small task that will outlive this session | `nt task --goal "<outcome>" --next "<next action>"` |
 | A plan step finished | `nt task --check <N> --done "<what changed, 1 line>" --next "<next action>" [--files a.py b.py]` |
 | Blocked / waiting on user | `nt task --status blocked --next "<what is needed>"` |
 | User settles a direction ("chốt", "go with X") | `nt decide --topic <area> --text "<conclusion>" --why "<reason>"` |

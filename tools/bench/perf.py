@@ -39,7 +39,15 @@ BASH = os.environ.get("AK_BASH") or shutil.which("bash") or "bash"
 EDIT_FILE = ROOT / ".agentkit" / "tmp" / "perf_edit.py"
 STOP = json.dumps({"hook_event_name": "Stop", "stop_hook_active": False})
 CACHE = ROOT / ".agentkit" / "cache" / "repomap.json"
-RMAP = ROOT / "skills" / "economizing-context" / "scripts" / "repomap.py"
+
+
+def rmap_of(root: Path) -> Path:
+    """scripts/repomap.py (0.6.0+), or where 0.5.0 kept it."""
+    new = root / "scripts" / "repomap.py"
+    return new if new.exists() else root / "skills" / "economizing-context" / "scripts" / "repomap.py"
+
+
+RMAP = rmap_of(ROOT)
 
 
 def set_root(root: Path) -> None:
@@ -47,7 +55,7 @@ def set_root(root: Path) -> None:
     ROOT = root.resolve()
     EDIT_FILE = ROOT / ".agentkit" / "tmp" / "perf_edit.py"
     CACHE = ROOT / ".agentkit" / "cache" / "repomap.json"
-    RMAP = ROOT / "skills" / "economizing-context" / "scripts" / "repomap.py"
+    RMAP = rmap_of(ROOT)
 
 
 CASES = ("vf_full", "hook_nochange", "hook_1file", "edit", "edit_ruff", "rmap_zone_cold", "rmap_zone_warm")

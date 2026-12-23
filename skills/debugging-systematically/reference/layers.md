@@ -32,4 +32,4 @@ Common causes to check, in order of how often they turn out to be the answer. Te
 - Temperature or model change between runs; compare the same input on both.
 - Target mismatch: a prompt written for one model family used on another.
 - Evidence to keep: the exact prompt, the raw output, the input variables, the model name and parameters.
-- A fixed failure becomes a permanent test: `dbg llm-case`, then the project's prompt tests.
+- A fixed failure becomes a permanent case in the project's prompt tests.

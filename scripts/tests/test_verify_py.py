@@ -52,6 +52,10 @@ class VerifyCase(unittest.TestCase):
             p = cls.bin / name
             p.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8", newline="\n")
             p.chmod(0o755)
+        # without the stub on PATH pytest is missing, also when the interpreter running these tests has the package
+        cls.nomod = cls.tmp / "nomod"
+        cls.nomod.mkdir()
+        (cls.nomod / "pytest.py").write_text("raise ImportError('hidden by the tests')\n", encoding="utf-8")
 
     @classmethod
     def tearDownClass(cls):
@@ -85,7 +89,7 @@ class VerifyCase(unittest.TestCase):
 
     def run_v(self, *args, stdin="", env=None, cwd=None):
         e = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"], "STUB_LOG": str(self.log),
-             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, **(env or {})}
+             "PYTHONPATH": str(self.nomod), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, **(env or {})}
         p = subprocess.run([sys.executable, str(VERIFY), *args], cwd=cwd or self.repo, input=stdin, capture_output=True,
                            text=True, env=e, encoding="utf-8")
         return p.returncode, p.stdout, p.stderr
@@ -244,6 +248,52 @@ class AutoToolTests(VerifyCase):
         self.assertIn("VERDICT: PASS (exit 0)", err)
         self.assertIn("pytest --cov", self.calls())
 
+    def test_nothing_verified_never_blocks_a_hook_or_a_push(self):
+        self.changed()
+        for mode in ("--hook", "--push"):
+            rc, _, err = self.run_v(mode, env={"PATH": self.path_with()})
+            self.assertEqual(rc, 0, err)
+        self.cfg({"verify": {"lint": False, "tests": False}})  # switched off on purpose: the user's choice
+        rc, _, err = self.run_v(env={"PATH": self.path_with()})
+        self.assertEqual(rc, 0, err)
+
+    def unittest_repo(self, value=1):
+        self.branch()
+        self.commit("tests/test_x.py", "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n"
+                                       f"        self.assertEqual({value}, 1)\n")
+
+    def test_unittest_repo_without_pytest_still_runs_its_tests(self):
+        for value, want, word in ((1, 0, "PASS"), (2, 1, "FAIL")):
+            with self.subTest(value=value):
+                self.setUp()
+                self.unittest_repo(value)
+                rc, _, err = self.run_v(env={"PATH": self.path_with()})
+                self.assertEqual(rc, want, err)
+                self.assertRegex(err, rf"tests\s+{word}")
+                self.assertIn("pytest not found - ran unittest", err)
+
+    def test_a_broken_pytest_falls_back_to_unittest(self):
+        self.unittest_repo()
+        path = self.path_with("pytest")
+        stub = Path(path.split(os.pathsep)[0]) / "pytest"
+        stub.write_text("#!/usr/bin/env bash\necho 'Traceback (most recent call last):'\necho \"ImportError: No module named 'x'\"\nexit 1\n",
+                        encoding="utf-8")
+        rc, _, err = self.run_v(env={"PATH": path})
+        self.assertEqual(rc, 0, err)
+        self.assertIn("pytest not runnable: ImportError", err)
+        self.cfg({"verify": {"tests": True}})  # asked for: a broken pytest is a failure
+        rc, _, err = self.run_v(env={"PATH": path})
+        self.assertEqual(rc, 1, err)
+
+    def test_no_tests_collected_is_a_skip_under_auto_only(self):
+        self.changed()
+        rc, _, err = self.run_v(env={"STUB_PYTEST_RC": "5"})
+        self.assertRegex(err, r"tests\s+SKIP\s+pytest collected no tests")
+        self.assertEqual(rc, 0, err)  # ruff ran
+        self.cfg({"verify": {"tests": True}})
+        rc, _, err = self.run_v(env={"STUB_PYTEST_RC": "5"})
+        self.assertEqual(rc, 1, err)
+
     def test_true_makes_a_missing_tool_a_failure(self):
         self.changed()
         self.cfg({"verify": {"diff_cover": True}})
@@ -255,7 +305,8 @@ class AutoToolTests(VerifyCase):
     def test_every_missing_tool_is_a_skip_under_auto(self):
         self.changed()
         rc, _, err = self.run_v(env={"PATH": self.path_with()})
-        self.assertEqual(rc, 0, err)
+        self.assertEqual(rc, 2, err)
+        self.assertIn("VERDICT: NOTHING VERIFIED (exit 2)", err)
         for stage in ("lint", "tests", "diff-cover"):
             self.assertRegex(err, stage + r"\s+SKIP\s+\S+ not found \(auto")
 
@@ -303,7 +354,8 @@ class AutoToolTests(VerifyCase):
         warns = [line for line in err.splitlines() if line.startswith("WARN")]
         self.assertEqual(warns, [WARN_FIXTURE], "one WARN line for all 14 deprecated keys of the 0.5.0 example")
         rc, _, err = self.run_v(env={"PATH": self.path_with()})
-        self.assertEqual(rc, 0, err)
+        self.assertEqual(rc, 2, err)
+        self.assertIn("VERDICT: NOTHING VERIFIED (exit 2)", err)
         for stage in ("lint", "tests", "diff-cover"):
             self.assertRegex(err, stage + r"\s+SKIP\s+\S+ not found \(auto")
 
@@ -325,7 +377,8 @@ class AutoToolTests(VerifyCase):
         self.changed()
         self.cfg({"verify": {"diff_cover_cmd": "diff-cover", "ruff_cmd": "ruff", "pytest_cmd": "pytest"}})
         rc, _, err = self.run_v(env={"PATH": self.path_with()})
-        self.assertEqual(rc, 0, err)
+        self.assertEqual(rc, 2, err)
+        self.assertIn("VERDICT: NOTHING VERIFIED (exit 2)", err)
         self.cfg({"verify": {"diff_cover_cmd": "diff-cover --some-wrapper"}})
         rc, _, err = self.run_v(env={"PATH": self.path_with("ruff", "pytest")})
         self.assertEqual(rc, 1, err)

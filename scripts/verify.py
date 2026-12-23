@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """verify - the single "is this done?" gate: format, lint, typecheck, tests, integrity, diff-cover, plan scope.
 
-  verify.py                 full run (plain CLI): every stage, exit 0 PASS / 1 FAIL / 2 PASS WITH TEST CHANGES
+  verify.py                 full run (plain CLI): every stage, exit 0 PASS / 1 FAIL / 2 PASS WITH TEST CHANGES or
+                            NOTHING VERIFIED (no lint, typecheck or test command ran)
   verify.py --push          git pre-push: same exit codes; stages from verify.push_stages (default: all)
   verify.py --hook          Claude Code Stop hook; stages from verify.hook_stages (default: lint tests integrity scope)
   verify.py --edit [FILE]   PostToolUse hook: ruff check --fix + ruff format on that one file (FILE, or JSON on stdin)
@@ -10,7 +11,9 @@
   verify.py --detect        print the command each stage would run, and why
   verify.py --print-migrated-config   print the `verify` block equal to the current config (JSON, to paste; writes nothing)
 
-Exit codes. CLI and --push: 0 pass, 1 fail, 2 pass but test files were deleted, skipped or weakened (ask the user).
+Exit codes. CLI and --push: 0 pass, 1 fail, 2 pass but test files were deleted, skipped or weakened (ask the user);
+plain CLI also 2 when nothing was verified. Tests run with pytest; under "auto" a repository whose pytest is missing or
+broken falls back to `python -m unittest discover` when it has unittest.TestCase tests.
 --hook: 0 pass, 2 fail (exit 2 stops Claude from finishing and feeds stderr back; exit 1 would not block). It blocks
 only on what the agent can fix alone; a plan saved but not applied (no task note) is a SKIP. If the hook JSON on stdin
 has "stop_hook_active": true (Claude is already continuing because of a Stop hook) it never exits 2: it prints the
@@ -35,9 +38,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import akcore as ak  # noqa: E402
+from plan import planned_files  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ALL_STAGES = ("format", "lint", "typecheck", "tests", "integrity", "diff-cover", "scope")
+PROJECT_STAGES = ("lint", "typecheck", "tests")  # formatting alone verifies nothing
+NO_AFFECTED = "no affected tests"
 HOOK_DEFAULT = ("lint", "tests", "integrity", "scope")
 QUIET = {"format", "typecheck", "integrity"}  # a SKIP row of these is not printed (the 0.5.0 summary had four rows)
 KEY = {"diff-cover": "diff_cover"}
@@ -262,17 +268,10 @@ def detect(root: Path) -> dict[str, tuple[str, str]]:
 
 
 # ---------------------------------------------------------------- affected tests
-def helper(name: str, *rel: str) -> Path | None:
-    for p in (HERE / name, HERE.joinpath("..", *rel).resolve()):
-        if p.is_file():
-            return p
-    return None
-
-
 def affected_tests(ctx: Ctx) -> tuple[list[str] | None, str]:
     """Test files in the blast radius of the changed files, or (None, why) when unknown."""
-    rm = helper("repomap.py", "skills", "economizing-context", "scripts", "repomap.py")
-    if rm is None:
+    rm = HERE / "repomap.py"
+    if not rm.is_file():
         return None, "repomap.py not installed"
     try:
         rc, out = ak.run_argv([sys.executable, str(rm), "--zone-from-diff", "--json"], ctx.root)
@@ -347,6 +346,61 @@ def stage_typecheck(ctx: Ctx) -> Res:
     return Res("SKIP", "none configured")
 
 
+def unittest_cmd(root: Path) -> str | None:
+    """`python -m unittest discover ...` when the repository has unittest.TestCase tests, else None."""
+    dirs = [d for d in ("tests", "test") if (root / d).is_dir()]
+    files = [p for d in dirs for p in sorted((root / d).rglob("test*.py"))] + sorted(root.glob("test_*.py"))
+    if not any("unittest.TestCase" in read(p) for p in files):
+        return None
+    d = next((d for d in dirs if any((root / d).rglob("test*.py"))), ".")
+    top = " -t ." if d != "." and (root / d / "__init__.py").exists() else ""
+    return f'"{Path(sys.executable).as_posix()}" -m unittest discover -s {d}{top}'
+
+
+def run_unittest(ctx: Ctx, cmd: str, tests: list[str], why: str) -> Res:
+    ctx.args.notes.append(f"--- note: tests: {why} - ran unittest")
+    if ctx.narrow:
+        cmd = narrow_test_cmd(ctx.root, cmd, tests) or cmd
+    return run_shell_stage(ctx, "tests", cmd)
+
+
+def run_python_tests(ctx: Ctx, tests: list[str]) -> Res:
+    """pytest (with coverage on a full run), or unittest when pytest is missing or broken and nobody asked for pytest."""
+    pytest = ctx.tool("pytest_cmd", "pytest")
+    auto = not required(ctx.cfg, "tests", "pytest_cmd")
+    fallback = unittest_cmd(ctx.root) if auto else None
+    if auto and not ak.resolve_exe(pytest[0]) and ak.has_tool("python -m pytest"):
+        pytest = [sys.executable, "-m", "pytest"]  # installed for this interpreter, but its script is not on PATH
+    miss = missing_tool(ctx, pytest[0], "tests", "pytest_cmd")
+    if miss:
+        if fallback:
+            return run_unittest(ctx, fallback, tests, "pytest not found")
+        ctx.tests_rc = 1 if miss.status == "FAIL" else 0
+        return miss
+    extra = str(ctx.cfg.verify("pytest_args", "") or "").split()
+    if ctx.narrow:
+        argv = [*pytest, *extra, *tests]
+    else:
+        xml = ctx.root / ctx.xml
+        xml.parent.mkdir(parents=True, exist_ok=True)
+        if xml.exists():
+            xml.unlink()
+        argv = [*pytest, "--cov", f"--cov-report=xml:{ctx.xml}", *extra]
+    rc, out = ak.run_argv(argv, ctx.root)
+    if "unrecognized arguments: --cov" in out:
+        if required(ctx.cfg, "diff-cover", "diff_cover_cmd") or not auto:
+            out += "\npytest-cov is not installed: pip install pytest-cov, or set verify.tests to false"
+        else:
+            ctx.args.notes.append("--- note: tests: pytest-cov is not installed - ran without coverage, so diff-cover has no report")
+            rc, out = ak.run_argv([*pytest, *extra], ctx.root)
+    if rc != 0 and fallback and out.lstrip().startswith("Traceback (most recent call last)"):  # pytest died before its first line
+        return run_unittest(ctx, fallback, tests, "pytest not runnable: " + out.strip().splitlines()[-1][:140])
+    if rc == 5 and auto:  # pytest: no tests collected
+        write_log(ctx, "tests", out)
+        return Res("SKIP", "pytest collected no tests: the change is unverified by tests")
+    return finish(ctx, "tests", rc, out)
+
+
 def stage_tests(ctx: Ctx) -> Res:
     cmd = custom_cmd(ctx, "tests")
     detected = (ctx.detected.get("tests") or ("",))[0] if not cmd else ""
@@ -362,7 +416,7 @@ def stage_tests(ctx: Ctx) -> Res:
             ctx.args.notes.append(f"--- note: affected: {why} - ran the full test stage")
             ctx.narrow = False
         elif not found:
-            return Res("SKIP", "no affected tests")
+            return Res("SKIP", NO_AFFECTED)
         else:
             tests = found
     if cmd:
@@ -372,22 +426,9 @@ def stage_tests(ctx: Ctx) -> Res:
                 return Res("SKIP", "the test command cannot be narrowed to affected tests")
         res = run_shell_stage(ctx, "tests", cmd)
     else:
-        pytest = ctx.tool("pytest_cmd", "pytest")
-        extra = str(ctx.cfg.verify("pytest_args", "") or "").split()
-        miss = missing_tool(ctx, pytest[0], "tests", "pytest_cmd")
-        if miss:
-            ctx.tests_rc = 1 if miss.status == "FAIL" else 0
-            return miss
-        if ctx.narrow:
-            argv = [*pytest, *extra, *tests]
-        else:
-            xml = ctx.root / ctx.xml
-            xml.parent.mkdir(parents=True, exist_ok=True)
-            xml.unlink(missing_ok=True)
-            argv = [*pytest, "--cov", f"--cov-report=xml:{ctx.xml}", *extra]
-        res = run_argv_stage(ctx, "tests", argv)
-        if "unrecognized arguments: --cov" in res.detail:
-            res.detail += "\npytest-cov is not installed: pip install pytest-cov, or set verify.tests to false"
+        res = run_python_tests(ctx, tests)
+        if res.status == "SKIP":
+            return res
     if not ctx.narrow:
         ctx.tests_rc = 0 if res.status == "PASS" else 1
     return res
@@ -477,15 +518,9 @@ def stage_scope(ctx: Ctx) -> Res:
         return Res("SKIP", "plan not applied yet (no task note): run pl apply once the plan is accepted")
     if not ctx.base:
         return Res("FAIL", detail="no base branch found: set notes.base_branch in .agentkit.json")
-    plan_py = helper("plan.py", "skills", "writing-plans", "scripts", "plan.py")
-    if plan_py is None:
-        return Res("FAIL", detail="plan.py not found; run install.py again")
-    import subprocess
-    p = subprocess.run([sys.executable, str(plan_py), "field", "files", "--cumulative"], cwd=ctx.root, capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", env=ak.CHILD_ENV)
-    if p.returncode != 0:
-        return Res("FAIL", detail=p.stderr)
-    allowed = [x.strip() for x in p.stdout.splitlines() if x.strip()]
+    allowed, why = planned_files(plan, tasks / f"{ak.slug(ctx.branch)}.md")
+    if why:
+        return Res("FAIL", detail=why)
     logged = branch_decisions(ctx)
     bad = [f for f in ctx.changed if not in_plan(f, allowed) and not (logged and mentions(logged, f))]
     if not bad:
@@ -665,6 +700,7 @@ def run_all(ctx: Ctx, selected: list[str], src: str, stop_active: bool, fail_rc:
     rows: list[tuple[str, Res]] = []
     failed = False
     warned = False
+    ran = False  # a stage that runs the project's own checks gave a result
     for stage in ALL_STAGES:
         off = disabled(ctx, stage)
         if off:
@@ -678,6 +714,7 @@ def run_all(ctx: Ctx, selected: list[str], src: str, stop_active: bool, fail_rc:
             if res.status == "WARN" and ctx.mode == "push":
                 res.status = "PASS"  # pre-push only reports them
         rows.append((stage, res))
+        ran |= stage in PROJECT_STAGES and (res.status in ("PASS", "FAIL") or res.note == NO_AFFECTED)
         failed |= res.status == "FAIL"
         warned |= res.status == "WARN"
     for stage, res in rows:
@@ -691,11 +728,19 @@ def run_all(ctx: Ctx, selected: list[str], src: str, stop_active: bool, fail_rc:
         title = "integrity (report these to the user; do not hide them)" if stage == "integrity" else stage
         say(f"--- {title}", *(lines[:MAX_LINES] if stage in HEAD_FIRST else lines[-MAX_LINES:]))
     say(*ctx.args.notes)
+    # a hook must not block on a repository without checks; --stages, or lint and tests switched off, is the user's choice;
+    # any other plain run in which no check ran must not be called a PASS
+    chosen = ctx.args.stages is not None or (disabled(ctx, "lint") and disabled(ctx, "tests"))
+    if not failed and not ran and ctx.mode == "cli" and not chosen:
+        say("VERDICT: NOTHING VERIFIED (exit 2) - no lint, typecheck or test command ran. Tell the user; consider setting "
+            "commands under verify in .agentkit.json.")
+        return 2
+    tag = " (affected only)" if ctx.args.affected and ctx.narrow else ""
     if not failed and not warned:
-        say("VERDICT: PASS (exit 0)")
+        say(f"VERDICT: PASS (exit 0){tag}")
         return 0
     if not failed:
-        say("VERDICT: PASS WITH TEST CHANGES (exit 2) - get the user's OK on the changes above before reporting done.")
+        say(f"VERDICT: PASS WITH TEST CHANGES (exit 2){tag} - get the user's OK on the changes above before reporting done.")
         return 2
     if stop_active:
         say("VERDICT: FAIL (exit 0, not blocking: stop_hook_active is true, this stop was already blocked once) - "

@@ -32,11 +32,6 @@
     "zone_max_files": 40
   },
 
-  "debug": {
-    "_min_similarity": "dbg open/similar flag a past bug when keyword overlap (0-1) reaches this and >=2 words are shared",
-    "min_similarity": 0.4
-  },
-
   "verify": {
     "_comment": "One block for every gate (scripts/verify.py). A stage is \"auto\" (run it when its tool is installed, otherwise SKIP with a note) | true (run it; a missing tool FAILs) | false or null (off). format, lint, typecheck and tests also take a command string, used as written. Which tool runs is not set here: ruff, pytest and diff-cover are the defaults. Set ruff_cmd, pytest_cmd or diff_cover_cmd (split on spaces, no quoting, e.g. \"uv run ruff\") only to run something else; a value other than the default counts as required.",
     "format": "auto",

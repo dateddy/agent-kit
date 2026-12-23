@@ -3,6 +3,17 @@
  "commands": {
   "grill.md": [
    "39755999fc37b2fe1631c40b21cf5bd237b8938946a220d791333f8af062a7f6"
+  ],
+  "task.md": [
+   "6d8d36312e25100e6a3ad31c39a251d88fc3fff34b58b3945529862479346de7",
+   "9f1a90dd2d0a2daaec00edee6607432783d596f3cd6513732de0554246bc5660"
+  ]
+ },
+ "scripts": {
+  "plan-step.sh": [
+   "4ee5fe45a3be3c5ac3d1f860a3d2f120d019542d90bb38ec98957eaac8f153b7",
+   "56dcc3188039f429c9c2a148c053b419babe29440dd6d657747a718f10fa7496",
+   "ee48e24d2209c759668eb513336da7ec106bd30c7cfb9ba3f39900a7529907ba"
   ]
  },
  "skills": {
@@ -18,6 +29,18 @@
    ],
    "scripts/promptkit.py": [
     "d77a1a083723634fd792c31fb206321420981aed146425ed262ea96e9bf3c7af"
+   ]
+  },
+  "economizing-context": {
+   "SKILL.md": [
+    "71baf237bb98b78a5377d365e6f86f93f4d36cc887b23afd422232d30faf181b",
+    "b88f51f71d685c8604c96f6ef46a13132058a354ba13cd5794bedde0cff8caa8"
+   ],
+   "scripts/repomap.py": [
+    "70f46e883a923c854b55647a675c530cd66757a3e3983fb33ed133660f1d0e9b"
+   ],
+   "scripts/run.py": [
+    "783ac3e028bacda475a19c5e36ccc9353936cf2d66a5cf5caa7e16be39d2e1dc"
    ]
   },
   "grilling-designs": {
@@ -61,6 +84,29 @@
     "75bdd00e480c2e168257d69fe51c011dd70e290c008eeb6af73b69d7e9db6642",
     "ece8de694c3e9eaceeaa531951153b92321b4824af7dd37793899c46a57c2e9c"
    ]
+  },
+  "verifying-changes": {
+   "SKILL.md": [
+    "3cb559a783b363d24676bfcaa0023e3fe8f5b9f304ed1733c368623333c62b02"
+   ],
+   "scripts/verify.py": [
+    "a983b1d17fcc472f9d3e90690fa6970c4b14c9eee0fd4aad27de1872c0f237c9"
+   ]
+  },
+  "writing-plans": {
+   "SKILL.md": [
+    "093eb13bc21d721412a6e6e64b6a8249fac1759abe6f6cb3e8b788f4f23dc201",
+    "12eafb5b9cf459ae4abc5098fe252edec2ed9dfba1574cd7e214e2afafda7b0b",
+    "4829f8e9e37770424301d8e313aa2c643129776fb15520d757909a1d92cba090"
+   ],
+   "reference/decision-tree.md": [
+    "7a48a57c64f046d27b2e6f1fa6f74399113a7cee7ac65b2162006ce9aca7d5d4"
+   ],
+   "scripts/plan.py": [
+    "1fc6939d93f1add2ed240d4b4d962d0517998e63476a44ca7ef3278250eade02",
+    "eb3d3e107f31a4d349ec995c4eb9b3cbe3dfdbf95f77f8aeb9f0b1f47285258f",
+    "ef15145f70f97ed0076ab541246294386ce82b9d647981b980d43555c39b16c5"
+   ]
   }
  },
  "tags": [
@@ -68,6 +114,7 @@
   "v0.3.0",
   "v0.3.1",
   "v0.3.2",
-  "v0.4.0"
+  "v0.4.0",
+  "v0.5.0"
  ]
 }
