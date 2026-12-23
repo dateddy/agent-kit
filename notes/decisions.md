@@ -210,3 +210,24 @@ Why: A config copied unchanged from the 0.5.0 example held the shipped defaults,
 ## D-c375 · 2026-11-12 · scope · refactor/verify-engine
 2b example-config fixup touches .agentkit.example.json, scripts/akcore.py, scripts/verify.py, scripts/tests/test_verify_py.py and the new scripts/tests/fixtures/agentkit.example.0.5.0.json (the 0.5.0 example, copied unchanged, the fixture of the downstream-copy test).
 Why: Requested by the user after the step 2 fixups.
+
+## D-0809 · 2026-12-23 · trim-a · refactor/trim-skills
+Remove skill writing-plans, decision-tree.md and /task: plan mode is the interface, asking and planning rules are in AGENTS.md. plan.py moves to scripts/ and stays the contract check.
+Why: Plan mode does not check a plan; scope and the planned-tests check read Files/Tests from it.
+Supersedes: D-4c92
+
+## D-56a5 · 2026-12-23 · trim-b · refactor/trim-skills
+ExitPlanMode hook (plan-hook.sh): pl check before the user is asked, accepted plan saved for pl apply. A plan without steps needs a 'Lite: <reason>' line.
+Why: The agent no longer has to remember pl check or copy the plan; small tasks are not forced into steps.
+
+## D-df63 · 2026-12-23 · trim-c · refactor/trim-skills
+Remove skill economizing-context, keep run.py and repomap.py in scripts/. repomap stays until graphify can answer vf --affected.
+Why: Rules were already in AGENTS.md; without repomap every --affected run is a full test run.
+
+## D-a42c · 2026-12-23 · trim-d · refactor/trim-skills
+Remove dbg.py; debugging-systematically keeps only the procedure. Root cause goes in the fix commit body (Cause: ...).
+Why: No debug.jsonl on any branch of the kit while FAILURES.md has 8 entries: the journal was not used.
+
+## D-0ba9 · 2026-12-23 · trim-e · refactor/trim-skills
+vf says NOTHING VERIFIED (exit 2) when no lint, typecheck or test command ran; hooks and pre-push do not block on it.
+Why: Kept from the 0.5.0 vf when its engine was removed (D-4b92); a run without checks is not a PASS.

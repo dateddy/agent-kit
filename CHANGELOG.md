@@ -3,9 +3,35 @@
 Notable changes to agent-kit, newest first. Versions follow semver 0.x (`VERSION`); the section before 0.3 predates versioning.
 Links to `README.md#...` point at the section of the README that documents the feature.
 
-## Unreleased
+## Unreleased (0.6.0)
 
-Version 0.5.0: the kit gets smaller. Two optional skills and the git skill are gone, grilling moves inside `writing-plans`, `debugging-systematically` becomes core, and `notes/knowledge.md` is new. The verify engine is unchanged (next release). Skill descriptions that are always loaded: 888 -> 469 tokens (`validate_skills.py` prints both); `README.md` 857 -> 480 lines.
+Five skills become two. What a script or hook enforces no longer has a skill repeating it; plan mode replaces the planning skill. Always-loaded text (skill descriptions + `AGENTS.md`): about 1450 -> 1420 tokens. The bigger saving is per task: the bodies of `writing-plans` and `verifying-changes` (about 1400 tokens) are no longer loaded.
+
+**Removed**
+- `writing-plans` (skill and `decision-tree.md`) and the `/task` command. The rules for asking and planning are in `AGENTS.md`; plan mode is the interface; `plan.py` moved to `scripts/`.
+- `verifying-changes` and its engine. `vf` is now `scripts/verify.py`, the engine the `Stop` hook and `pre-push` already use.
+- `economizing-context` (skill only). `run.py` and `repomap.py` moved to `scripts/`; the rules were already in `AGENTS.md`.
+- `dbg.py`, the bug journal, and the `debug` config block. The root cause goes in the fix commit's body (`Cause: …`). `notes/debug.jsonl` is left as it is.
+- `plan-step.sh` and `plan.py field` (`verify.py` imports the parser). `pl check` no longer reads the `## 1.` / Do / Done format or `Mode:`, and no longer limits the length of a step.
+
+**Added**
+- `plan-hook.sh` (`--guards`, Claude Code): `pl check` runs on the plan before the user is asked to accept it, and the accepted plan is saved for `pl apply`. A plan without steps needs a `Lite: <reason>` line. Tested with hook-shaped JSON; not yet exercised in a live session.
+- `pl apply` refuses a protected branch when it takes the saved plan.
+- `verify.py` gained what only the old `vf` had: the `unittest` fallback when pytest is missing or broken, `NOTHING VERIFIED (exit 2)` when no lint, typecheck or test command ran (CLI only; hooks and `pre-push` do not block on it), and the `(affected only)` tag.
+
+**Changed**
+- `verify.py`: under `auto`, "pytest collected no tests" is a SKIP (it was a FAIL), and a missing `pytest-cov` runs the tests without coverage (it was a FAIL). `verify.tests: true` keeps both strict.
+- `vf` used to run ruff only when the project configured it; it now runs ruff whenever it is installed, including `ruff format --check`. Set `verify.lint` and `verify.format` to `false` in a project that does not use ruff.
+- `pl check` looks for `TODO` and placeholders in the plan's fields only, not in the prose around them.
+- `plan.py`, `verify.py`, `run.py`, `repomap.py` and `akcore.py` are installed to `.agentkit/scripts/` by every install, not only with `--guards`. Commit that folder.
+
+**Migration (0.5.0 -> 0.6.0)**: run `install.py` again with the flags you used before, then commit `.agentkit/scripts`.
+- A running task goes on: its plan, task note and decisions stay where they are. A plan still in the old `## 1.` format must be rewritten as `### Step 1:`.
+- Removed skills, `/task` and `plan-step.sh` are deleted when unmodified; an edited copy is kept with a WARN. Rules of your own that call `dbg` get a WARN; `pl`, `vf`, `run` and `rmap` keep working.
+
+## 0.5.0
+
+The kit gets smaller. Two optional skills and the git skill are gone, grilling moves inside `writing-plans`, `debugging-systematically` becomes core, and `notes/knowledge.md` is new. The verify engine is unchanged (next release). Skill descriptions that are always loaded: 888 -> 469 tokens (`validate_skills.py` prints both); `README.md` 857 -> 480 lines.
 
 **Removed**
 - `crafting-prompts` and `tracking-experiments` (skills, short names `pk` and `ex`, the `prompts` and `experiments` config blocks, their README sections and tests). Your own `experiments/` and `prompts/` data is never touched.

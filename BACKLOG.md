@@ -3,6 +3,21 @@
 Planned work, newest release first. An item moves to `CHANGELOG.md` when it ships; an item that
 comes from a corrected agent mistake also gets a `FAILURES.md` entry naming the control.
 
+## Workflow for medium and grouped tasks (decided 2026-12-23)
+
+### Planned tests must exist
+- Gap: a plan step names three tests, only one is written, and `verify.py` still says PASS. Reproduced on 0.5.0.
+- Plan: the scope stage also reads `Tests:` of steps 1..active and FAILs for each name that is not defined in a test file. Dropping a test means changing the plan.
+- Tests: all present → PASS; one missing → FAIL naming it; `Tests: none` → nothing to check; a name in a later step is not required yet.
+
+### Reviewer subagent
+- Gap: nobody compares the diff with the plan before the user reads it.
+- Plan: `templates/agents/reviewer.md` → `.claude/agents/reviewer.md`, tools Read, Grep, Glob only. It reports requirements missing from the diff and planned cases without a real test, never style. It reports; it does not block.
+
+### Roadmap for 2-3 tasks that depend on each other
+- Gap: a plan covers one branch; nothing holds the order, the interfaces between tasks and the overall "done when".
+- Plan: `pl roadmap` with a committed file (branches and worktrees must see it), and a `Base:` line in a plan so the scope check compares with the right branch (a branch stacked on an unmerged one reports the parent's files as out of plan. Reproduced on 0.5.0).
+
 ## 2b (next release)
 
 ### Verify chains: verify may stand alone, be joined with `&&`, or be redirected

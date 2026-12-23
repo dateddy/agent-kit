@@ -18,7 +18,7 @@ All skill scripts are Python 3.9+ standard library only. The optional [guards](#
 2. [Install](#2-install)
 3. [A complete task, start to finish](#3-a-complete-task-start-to-finish)
 4. [Conventions you will see everywhere](#4-conventions-you-will-see-everywhere)
-5. [Skills](#5-skills): [writing-plans](#writing-plans) · [keeping-notes](#keeping-notes) · [verifying-changes](#verifying-changes) · [debugging-systematically](#debugging-systematically) · [economizing-context](#economizing-context)
+5. [Plan, verify, notes, debugging, context](#5-the-parts): [plans](#plans) · [verify](#verify) · [keeping-notes](#keeping-notes) · [debugging-systematically](#debugging-systematically) · [run and rmap](#run-and-rmap)
 6. [Side questions without polluting the task context](#6-side-questions-without-polluting-the-task-context)
 7. [Configuration reference](#7-configuration-reference)
 8. [Using other agents](#8-using-other-agents)
@@ -28,25 +28,23 @@ All skill scripts are Python 3.9+ standard library only. The optional [guards](#
 12. [Benchmark: does the kit help?](#12-benchmark-does-the-kit-help)
 13. [Guards: scripts that always run](#13-guards-scripts-that-always-run-v030)
 
-Release history and the 0.4 → 0.5 migration: [CHANGELOG.md](CHANGELOG.md).
+Release history and migrations: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
 ## 1. How it works
 
-A **skill** is a folder with a `SKILL.md` (instructions for the agent) and optional `scripts/` and `reference/` files. Every skill is core: the installer copies all of them.
+Three layers, strongest first: **scripts and hooks** decide everything that has a rule (is the plan complete, did the checks pass, is this command allowed); **`AGENTS.md`** holds the short workflow every agent reads; a **skill** (a folder with a `SKILL.md`) exists only where the agent needs know-how that a script cannot enforce. There are two.
 
 ```
 agent-kit/
 ├── skills/
-│   ├── writing-plans/         /task: Frame (context, gaps, decisions), lite path, executor-ready plans (plan.py)
 │   ├── keeping-notes/         task state per branch, decision log, knowledge.md (notes.py)
-│   ├── verifying-changes/     one PASS/FAIL verdict from lint/typecheck/test (verify.py)
-│   ├── debugging-systematically/  code / data / llm debugging + bug journal (dbg.py)
-│   └── economizing-context/   repo map, import-graph zones, capped command runner (repomap.py, run.py)
-├── scripts/                   gitkit.py (the two git hooks) and the guards: guard.py, guard-git.sh, guard-fs.sh, py.sh,
-│                              verify.sh, pre-push, plan-step.sh, ruff-fix.sh, lib.sh, test-kit.sh + tests/
-├── templates/                 AGENTS.md, AGENTS.rules-only.md, CLAUDE.md, commands/task.md, claude-hooks.json
+│   └── debugging-systematically/  procedures for code / data / llm failures
+├── scripts/                   for every install: plan.py, verify.py, run.py, repomap.py (+ akcore.py, shared helpers)
+│                              git hooks: gitkit.py · guards: guard.py, guard-git.sh, guard-fs.sh, plan-hook.sh,
+│                              verify.sh, ruff-fix.sh, pre-push, py.sh, lib.sh · test-kit.sh + tests/
+├── templates/                 AGENTS.md, AGENTS.rules-only.md, CLAUDE.md, claude-hooks.json
 ├── tools/                     install.py, validate_skills.py, selftest.py, fp_sweep.py, gen_shipped_hashes.py, bench/
 ├── .agentkit.example.json     default configuration
 ├── FAILURES.md                log of corrected agent mistakes and the control that now prevents each
@@ -58,7 +56,7 @@ Token cost is layered (progressive disclosure):
 
 | Layer | When it is in context | Cost |
 |---|---|---|
-| `name` + `description` of each skill | Always | ~85–100 tokens per skill, ~470 for the five (`validate_skills.py` prints the total and the v0.4.0 baseline) |
+| `name` + `description` of each skill | Always | ~75–100 tokens per skill, ~170 for the two (`validate_skills.py` prints the total and the v0.4.0 baseline) |
 | `SKILL.md` body | Only when the task matches | ~250–1000 tokens |
 | `reference/*.md` | Only when that detail is needed | varies |
 | `scripts/*.py` | Never; they are run, and only their output enters context | output only |
@@ -69,7 +67,7 @@ Token cost is layered (progressive disclosure):
 
 ```bash
 git clone <this repo> agent-kit
-python agent-kit/tools/install.py path/to/your-project                       # all skills, AGENTS.md, /task, plugin setting
+python agent-kit/tools/install.py path/to/your-project                       # scripts, skills, AGENTS.md, plugin setting
 python agent-kit/tools/install.py path/to/your-project --git-hooks           # plus pre-commit and commit-msg git hooks
 python agent-kit/tools/install.py path/to/your-project --guards              # plus the guards (needs bash, python, jq)
 ```
@@ -91,43 +89,44 @@ What it does (safe to re-run; it never overwrites your files):
 
 | Path in your project | Purpose |
 |---|---|
+| `.agentkit/scripts/` | `plan.py`, `verify.py`, `run.py`, `repomap.py`, `akcore.py`: what the short names in `AGENTS.md` call; `--git-hooks` and `--guards` add theirs |
 | `.agentkit/skills/<skill>/` | Canonical copy of the skills (agent-neutral; `AGENTS.md` points here) |
 | `.claude/skills/<skill>` | Symlink to the above so Claude Code discovers the skills (copied if symlinks are unavailable) |
-| `.claude/commands/task.md` | The `/task` command for Claude Code |
 | `.claude/settings.local.json` (`settings.json` with `--team`) | `enabledPlugins` for `commit-commands@claude-plugins-official`; the installer prints `claude plugin install commit-commands@claude-plugins-official --scope project`, which each person runs once |
 | `AGENTS.md`, `CLAUDE.md` | Rules for every agent (created if missing; the part above the `Project-specific rules` marker is regenerated, yours is never touched); `CLAUDE.md` is `@AGENTS.md` plus Claude Code extras |
 | `.agentkit.json` | Configuration (created if missing) |
 | `notes/decisions.md`, `notes/knowledge.md`, `.gitignore` rule for `notes/tasks/` | Notes layout; `knowledge.md` starts as a header |
 
-Commit `.agentkit/skills`, `.claude/`, `AGENTS.md`, `CLAUDE.md`, `.agentkit.json`, `notes/decisions.md` and `notes/knowledge.md`. Logs (`.agentkit/logs/`) ignore themselves.
+Commit `.agentkit/skills`, `.agentkit/scripts`, `.claude/`, `AGENTS.md`, `CLAUDE.md`, `.agentkit.json`, `notes/decisions.md` and `notes/knowledge.md`. Logs (`.agentkit/logs/`) ignore themselves.
 
-**Upgrading from 0.4.0:** pull the kit and run `install.py` again (add `--git-hooks` if you use them). Skills and the `/grill` command the kit no longer ships (`crafting-prompts`, `tracking-experiments`, `grilling-designs`, `managing-git`, `grill.md`) are deleted when every file still matches what the kit shipped; an edited copy, or one your own rules in `AGENTS.md` still call (`ex`, `pk`, `gk`), is kept with a WARN. `experiments/` and `prompts/` are never touched. See the migration notes in [CHANGELOG.md](CHANGELOG.md).
+**Upgrading:** pull the kit and run `install.py` again with the flags you used before. Skills, commands and scripts the kit no longer ships are deleted when every file still matches a shipped version; an edited copy, or one your own rules in `AGENTS.md` still name, is kept with a WARN (exit 2). Your data (`notes/`, `experiments/`, `prompts/`) is never touched. Migration notes per version: [CHANGELOG.md](CHANGELOG.md).
 
 **Optional SessionStart hook (Claude Code only):** `--hooks` merges a hook into `.claude/settings.json` that runs `notes.py brief` when a session starts, resumes, clears or compacts. It never overwrites existing keys, and leaves a `settings.json` it cannot parse untouched (exit 2). Trade-off: one fewer turn per session versus a few hundred tokens at every session start. Without `--hooks` the rule in `AGENTS.md` ("start of session: `nt brief`") works in every agent.
 
-Check the skills and their token cost: `python agent-kit/tools/validate_skills.py`. Prove the kit works on your machine: `python agent-kit/tools/selftest.py` (`--cp1252` simulates a Windows console); it builds throwaway git repos, including a real 0.4.0 install from the `v0.4.0` tag (so the clone needs the tags). CI runs the validator and both selftests on Ubuntu, Windows and macOS with Python 3.9 and 3.13.
+Check the skills and their token cost: `python agent-kit/tools/validate_skills.py`. Prove the kit works on your machine: `python agent-kit/tools/selftest.py` (`--cp1252` simulates a Windows console); it builds throwaway git repos, including real 0.4.0 and 0.5.0 installs from their tags (so the clone needs the tags). CI runs the validator and both selftests on Ubuntu, Windows and macOS with Python 3.9 and 3.13.
 
 ## 3. A complete task, start to finish
 
-The loop is: **load context → grill (only the gaps) → plan, or the lite path → execute under the guards and hooks → close the task.** Example: add a BM25 fallback to a RAG retriever, in Claude Code.
+The loop is: **load context → ask about the gaps → plan in plan mode (or `Lite:`) → execute under the guards and hooks → you review the diff.** Example: add a BM25 fallback to a RAG retriever, in Claude Code.
 
 **You:** switch to plan mode (`Shift+Tab`, model `opusplan`) and type
 
 ```
-/task Add BM25 as a fallback when the dense retriever returns nothing.
+Add BM25 as a fallback when the dense retriever returns nothing.
 Constraints: keep Retriever.search() signature, use rank_bm25.
 Done when: a query with a rare drug name returns at least 1 passage; existing tests pass.
 ```
 
 **Agent (planning model, read-only):**
 1. *Load context*, in proportion to the task: `nt brief` (task, live decisions, `knowledge.md`), grep; for a large task also `rmap --zone` on the files and `git log --oneline -10`.
-2. *Grill, only the gaps.* Every unclear point is looked up, or becomes an `Assumptions:` default, or is a must-ask. The small branch (goal, scope edges, inputs and edge cases, callers, Done when) runs for every task. The architecture branch (new dependency, schema, public API, new module, concurrency, auth, infra) walks `reference/decision-tree.md`; each answer is recorded with `nt decide` at once. Questions come in rounds of at most 5, each with a recommendation, a reason and what was checked.
-3. *Plan:* 2–8 steps, each with files, contract, tests and a verify command. A change of 2 files or fewer with no architecture decision takes the **lite path** instead: the frame and assumptions in 1–3 lines, no plan file, assumptions repeated in the commit body under `Assumptions:`.
+2. *Ask about the gaps.* Every unclear point is looked up, or becomes an `Assumptions:` default, or is asked: rounds of at most 5 questions, each with a recommendation and a reason. Architecture (new dependency, schema, public API, new module, concurrency, auth, infra) is always your decision and is recorded with `nt decide`.
+3. *Plan:* 2–8 steps, each with files, contract and test names. A change of 2 files or fewer with no architecture decision needs no steps, only a line `Lite: <why>`.
+4. *Check, before you see it:* with `--guards` a hook runs `pl check` on the plan. A path that does not exist, a missing field or a leftover `TODO` sends the plan back to the agent.
 
 **You:** read it, ask for a change if needed, then accept.
 
 **Agent (execution model):**
-1. `git switch -c feat/bm25-fallback`, saves the plan to the path from `pl path`, runs `pl check` and `pl apply` (the steps become the task note's checklist).
+1. `git switch -c feat/bm25-fallback`, then `pl apply`: the plan the hook saved when you accepted it moves to `notes/tasks/`, and its steps become the task note's checklist.
 2. For each step: `pl step N` → tests first → implement → `vf` → `nt task --check N --done "…" --next "…"` → `/commit`. The guards and git hooks run on the way: unsafe git commands are asked or blocked, `pre-commit` scans for secrets, `commit-msg` lints the message, the `Stop` hook runs `verify.sh`.
 3. Final `vf` → `VERDICT: PASS` → reports done with the verdict line. If it took 3 or more tries to find something about the environment, one line goes into `notes/knowledge.md`.
 
@@ -140,7 +139,6 @@ Done when: a query with a rare drug name returns at least 1 passage; existing te
 | You type | Mode |
 |---|---|
 | `? why is the reranker slow` | Question mode: read-only. No edits, commits or note updates |
-| `/task …` or `task: …` | Start a task: writing-plans, Frame first |
 | `add caching to the reranker` | Task mode |
 | Something ambiguous | Treated as a question; the agent offers to do it |
 
@@ -155,16 +153,17 @@ Done when: a query with a rare drug name returns at least 1 passage; existing te
 
 ---
 
-## 5. Skills
+<a id="5-the-parts"></a>
+## 5. The parts
 
-Short names used below (all are `python .agentkit/skills/<skill>/scripts/<file>`):
-`nt` notes.py · `pl` plan.py · `vf` verify.py · `run` run.py · `rmap` repomap.py · `dbg` dbg.py. You rarely type these yourself; the agent runs them.
+Short names used below: `nt` = `python .agentkit/skills/keeping-notes/scripts/notes.py`; the others are in `.agentkit/scripts/`:
+`pl` plan.py · `vf` verify.py · `run` run.py · `rmap` repomap.py. You rarely type these yourself; the agent runs them.
 
-### writing-plans
+### plans
 
-**What it does:** frames a task, then produces a plan a cheaper model can execute without exploring the repo or making design decisions, and validates it with `pl check` before any code is written. Plan mode is the interface; the plan file is the contract. **Invoke:** `/task <request>` (Claude Code), or `task:` / a plain change request in other agents.
+**What it does:** plan mode is the interface, the plan file is the contract. The rules for asking and planning are ~15 lines in `AGENTS.md`; `plan.py` checks the result, so the plan is something a cheaper model can execute without exploring the repo or making design decisions.
 
-**Frame (always runs, asks only what is still open):** load context in proportion to the task; sort every unclear point (look up / assume / must ask); the small branch for every task; the architecture branch only when the task touches a listed area; ask in rounds of at most 5 questions; `nt decide` after every architecture answer. The decision tree, question format and stop rule ("enough" turns open questions into assumptions) are in `skills/writing-plans/reference/decision-tree.md`. An open task on the branch is offered for continuing.
+**In Claude Code with `--guards`** `plan-hook.sh` runs on the `ExitPlanMode` tool: *before* you are asked to accept, a plan that `pl check` BLOCKs goes back to the agent with the reasons, WARNs are shown to you, and a plan without steps passes only with a `Lite: <reason>` line; *after* you accept, the plan is kept in `.agentkit/state/accepted-plan.md` until `pl apply` on the task branch takes it. `pl apply` refuses a protected branch. Other agents save the plan to `pl path` and run `pl apply` themselves, as `AGENTS.md` says.
 
 **Plan format** (`pl template`):
 
@@ -183,7 +182,7 @@ Decisions: D-3a7f, D-91c2          (optional, from nt decide)
 - Verify: python -m pytest tests/test_bm25.py -q        (optional)
 ```
 
-`Mode:` lines are ignored (`pl check` WARNs "Mode is ignored"); the old `## 1.` / Do / Done shape still parses with a WARN.
+Other headings and prose may surround the contract; only the fields are checked.
 
 | `pl check` rule | Result |
 |---|---|
@@ -191,9 +190,9 @@ Decisions: D-3a7f, D-91c2          (optional, from nt decide)
 | Every listed file exists, or is marked `(new)` | BLOCK otherwise (no hallucinated paths) |
 | No `TODO`, `TBD`, `???`, `<placeholder text>`; steps numbered 1..N | BLOCK |
 | `Decisions:` id not in `notes/decisions.md` | BLOCK; a superseded id WARNs and names the replacement |
-| Manual verification, no tests, glob in Files, more than 8 steps or a step over 800 characters | WARN |
+| Manual verification, no tests, glob in Files, no `Done when:`, more than 8 steps | WARN |
 
-**Commands:** `pl template` · `pl path` · `pl check` · `pl apply` (load steps into the task note; replaces the old plan and logs its progress) · `pl step N` (only step N, for the executor) · `pl field NAME [--cumulative] [--step N]` (one field of the active step; `scripts/plan-step.sh` is a wrapper around it). The **active step** is the first unchecked item of the task note's `## Plan` checklist.
+**Commands:** `pl template` · `pl path` · `pl check` · `pl apply` (load steps into the task note; replaces the old plan and logs its progress) · `pl step N` (only step N, for the executor). The **active step** is the first unchecked item of the task note's `## Plan` checklist.
 
 ### keeping-notes
 
@@ -201,7 +200,7 @@ Decisions: D-3a7f, D-91c2          (optional, from nt decide)
 
 - `notes/tasks/<branch>.md`: one note per task branch (goal, plan checklist, next action, files, log). Personal, gitignored.
 - `notes/decisions.md`: project-wide, append-only, committed. Ids are `D-3f9a` (4 random hex, so branches never collide). To change a decision add a new one with `--supersedes D-007`.
-- `notes/knowledge.md`: committed, one line per fact: `- <fact>; <right way> (verified YYYY-MM-DD: <command or evidence>)`. The agent adds a line after 3 or more tries to find the right way with the environment or a tool, or after you correct a wrong claim about the repo, and says so in one line. Not for bugs (`dbg`), decisions or agent mistakes (`FAILURES.md`).
+- `notes/knowledge.md`: committed, one line per fact: `- <fact>; <right way> (verified YYYY-MM-DD: <command or evidence>)`. The agent adds a line after 3 or more tries to find the right way with the environment or a tool, or after you correct a wrong claim about the repo, and says so in one line. Not for bugs (their cause goes in the fix commit), decisions or agent mistakes (`FAILURES.md`).
 
 | Command | Purpose |
 |---|---|
@@ -212,41 +211,32 @@ Decisions: D-3a7f, D-91c2          (optional, from nt decide)
 | `nt show --topic T` · `--id D-007` · `--all` | Read decisions (active ones by default) |
 | `nt tasks [--all]` · `nt close [--status abandoned]` · `nt sync` | List · close · auto-close tasks whose branch was merged or deleted |
 
-### verifying-changes
+### verify
 
-**What it does:** stops the agent from saying "done" without evidence. `vf` detects the project's quality gates, runs them, and prints one verdict with only the failing lines.
+**What it does:** stops the agent from saying "done" without evidence. `vf` runs the project's checks and prints one verdict with only the failing lines. It is the same engine as the `Stop` hook and `pre-push` (`verify.sh` is a wrapper around it).
 
 ```
-format     SKIP   not detected
-lint       PASS   ruff check --output-format concise .   0.8s
-test       FAIL   python -m pytest -q                   12.3s  log: .agentkit/logs/verify-test-….log
---- test (5 lines; full log …)
+lint        PASS
+tests       FAIL
+integrity   PASS
+diff-cover  SKIP  needs passing tests
+scope       PASS
+--- tests
 FAILED tests/test_hybrid.py::test_merge - AssertionError: expected fallback doc
-VERDICT: FAIL (exit 1) — fix the cause, re-run verify. Do not report the task as done.
+VERDICT: FAIL (exit 1) - fix the failing stage above and re-run verify.py
 ```
 
 The verdict line carries its exit code (`PASS (exit 0)`, `FAIL (exit 1)`, `NOTHING VERIFIED (exit 2)`, `PASS WITH TEST CHANGES (exit 2)`) because agents lose exit codes through pipes. **Never pipe `vf`**; the guards block it.
 
-**Auto-detection:** ruff / flake8 / black / mypy / pyright; tests in `tests/` even with no config (pytest, else `unittest discover`, and `vf --detect` says why); `package.json` scripts and `tsc`; `go vet`/`go test`; `cargo clippy`/`cargo test`; Makefile targets. Override any gate in `.agentkit.json`. **Test-integrity guard:** against `HEAD` it flags deleted test files, new `skip`/`xfail` markers and removed assertions (`PASS WITH TEST CHANGES`). **Inner loop:** `vf --affected` runs only the tests `rmap --zone-from-diff` says can be affected; a full `vf` is still required before a commit and before saying "done".
+**What runs:** ruff, pytest and diff-cover by default; flake8 / black / mypy / pyright, `package.json` scripts and `tsc`, `go vet`/`go test`, `cargo clippy`/`cargo test` and Makefile targets when the project uses them. Under `auto` a missing tool is a SKIP with a note; `unittest` runs when pytest is missing or broken; when no lint, typecheck or test command ran at all the verdict is NOTHING VERIFIED, not PASS. Override any stage in the `verify` block of `.agentkit.json`. **Integrity:** deleted test files, new `skip`/`xfail` markers and removed assertions. **Inner loop:** `vf --affected` runs only the tests `rmap --zone-from-diff` says can be affected; a full `vf` is still required before a commit and before saying "done".
 
-**Commands:** `vf` · `vf --only lint,test` · `vf --affected` · `vf --detect` · `vf --no-guard`.
+**Commands:** `vf` · `vf --only lint,tests` · `vf --affected` · `vf --detect` · `vf --no-guard`. Stages and hook mode in detail: [Guards](#verify-hook-mode).
 
 ### debugging-systematically
 
-**What it does:** stops guess-and-edit debugging. The agent classifies the failure first (code, data, llm), follows that layer's procedure (`reference/layers.md`) and records the bug in an append-only journal so a recurring bug is recognised. It is a core skill: when something fails, `dbg open` comes first.
+**What it does:** stops guess-and-edit debugging. The agent classifies the failure first (code, data, llm), follows that layer's procedure and proves the cause before it changes code. Checklists with the common causes per layer: `reference/layers.md`. The root cause goes into the fix commit's body (`Cause: …`), so `git log --grep` finds it later.
 
-| Command | Writes | Where |
-|---|---|---|
-| `dbg open --layer code\|data\|llm --symptom "…" [--repro "<cmd>"]` | appends an `open` event (prints similar past bugs; a repeat is a WARN) | `notes/debug.jsonl` |
-| `dbg hypo B-001 "…" [--result confirmed\|rejected]` | appends a `hypo` event | `notes/debug.jsonl` |
-| `dbg close B-001 --cause "…" [--fix <sha>]` | appends a `close` event (no `--cause` is a BLOCK, nothing written) | `notes/debug.jsonl` |
-| `dbg list [--open] [--layer L]` | nothing (reads) | |
-| `dbg similar "<text>"` | nothing (reads) | |
-| `dbg llm-case B-001 --spec <spec.json> --vars '{…}' --check '{…}'` | appends a test case to your prompt spec, then an `llm-case` event | the `--spec` file (rewritten) and `notes/debug.jsonl` |
-
-The journal path follows `notes.dir`. `llm-case` expects a JSON spec with `inputs` and `cases`; the kit no longer ships the tool that made such specs, so the spec and its test runner are the project's own.
-
-### economizing-context
+### run and rmap
 
 **What it does:** two tools that keep the context small. **`repomap.py`** shows a repo's shape without reading file contents (`rmap --depth 3`, `rmap --symbols <file>` then read one line range). **`rmap --zone <file>`** (Python) lists the blast radius from the `ast` import graph: importers, imports and their tests, as paths and token estimates; `--zone-from-diff` and `--zone-from-log run.log` seed it from your changes or a traceback; `--hops N`, `--direction`, `--json`. `rmap --big` lists the most expensive files. **`run.py`** runs any command, writes the full output to `.agentkit/logs/`, and prints only status, exit code, duration, unique error lines, the last traceback and the tail (outputs of 60 lines or fewer are shown whole); it exits with the command's own code.
 
@@ -283,31 +273,31 @@ ERRORS (2 unique):
 | `notes.max_knowledge_facts` | 20 | `nt brief` warns above this many facts |
 | `notes.base_branch` | auto | Branch used by `nt sync` to detect merges |
 | `context.max_output_lines`, `context.ignore_dirs`, `context.zone_max_files` | 60, `[]`, 40 | `run.py` whole-output limit; extra dirs for `repomap.py` to skip; `rmap --zone` file lines |
-| `debug.min_similarity` | 0.4 | Keyword overlap (0–1) at which `dbg` calls two bugs similar |
-| `verify.format/lint/typecheck/test` | `auto` | `auto`, a command, or `null` to skip |
+| `verify.format/lint/typecheck/tests` | `auto` | `auto`, `true` (required), a command, or `false`/`null` to skip |
 | `guards.*`, `fs.*` | see [Guards](#configuration-guards) | Stage switches, tool commands, `fail_under`, `destructive`, outside-repo writes, protected reads |
 
 ## 8. Using other agents
 
 - **Rules:** most agents read `AGENTS.md` at the repo root. Claude Code reads `CLAUDE.md`, which imports it.
 - **Git hooks:** `--git-hooks` gates any agent (or a human) with the secret scan and the commit-message lint; they need no Claude Code.
-- **Skills:** `AGENTS.md` refers to scripts by path under `.agentkit/skills/`, so any agent that can run a terminal command can use them. Agents that support the SKILL.md format natively can also be pointed at `.agentkit/skills/`.
+- **Skills:** `AGENTS.md` refers to scripts by path under `.agentkit/`, so any agent that can run a terminal command can use them. Agents that support the SKILL.md format natively can also be pointed at `.agentkit/skills/`.
 - **Read-only mode:** for a series of questions use your agent's read-only mode on top of the `?` prefix (Claude Code plan mode, Cursor Ask mode).
-- **Claude-Code-only:** `/task`, the commit-commands plugin (`/commit`, `/commit-push-pr`), the SessionStart hook (`--hooks`), the guard hooks (`--guards`), `/btw`, `/branch`/`/resume`, `opusplan`. Everything else is agent-neutral.
+- **Claude-Code-only:** the plan check in plan mode, the commit-commands plugin (`/commit`, `/commit-push-pr`), the SessionStart hook (`--hooks`), the guard hooks (`--guards`), `/btw`, `/branch`/`/resume`, `opusplan`. Everything else is agent-neutral.
 
 ## 9. Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| A skill does not trigger | Name it in the request ("use writing-plans") or check `validate_skills.py`. In Claude Code you can also call `/writing-plans` |
-| `verify.py` says "tool missing" | Install the tool declared by the project, or set the gate's command in `.agentkit.json` |
+| A skill does not trigger | Name it in the request ("use debugging-systematically") or check `validate_skills.py`. In Claude Code you can also call `/debugging-systematically` |
+| Plan mode keeps sending the plan back | Read the `pl check` reasons it lists. For a small change ask for a `Lite: <reason>` line |
+| `verify.py` says "… not found" | Install the tool declared by the project, or set the gate's command in `.agentkit.json` |
 | `nt brief` shows no task | You are on a branch without a task note (e.g., `main`); it lists open tasks to switch to |
 | Windows: no symlinks | The installer copies instead; re-run it after updating the kit |
 | Windows: garbled Vietnamese or `UnicodeEncodeError` | Update the kit: every script switches stdout/stderr to UTF-8; `python tools/selftest.py --cp1252` checks it |
 | A commit is rejected by a git hook | Read the `BLOCK:`/`ERROR:` lines, fix the cause (remove the secret, reword the message) and commit again. Never `--no-verify` |
 | A commit fails with "run install.py again" | The hook is from 0.4.0 or `.agentkit/scripts/gitkit.py` is missing: run `install.py <project> --git-hooks` |
 | `/commit` is not found | Run `claude plugin install commit-commands@claude-plugins-official --scope project` once per machine |
-| `vf` says `NOTHING VERIFIED` though tests exist | `vf --detect` shows the reason; set `verify.test` in `.agentkit.json` if detection is wrong |
+| `vf` says `NOTHING VERIFIED` though tests exist | `vf --detect` shows the reason; set `verify.tests` in `.agentkit.json` if detection is wrong |
 | `install.py` says "removed in 0.5.0" for `--with` | Drop the flag; every skill is installed |
 
 ## 10. Adding your own skill
@@ -371,7 +361,7 @@ Rules in `AGENTS.md` and `SKILL.md` are advice the model can ignore. The guards 
 | Failure | Control |
 |---|---|
 | The agent fast-forwarded a stage branch into `main`; the repo convention is a `--no-ff` merge commit | `guard-git.sh` blocks the command and prints how to inspect the convention; `pre-push` rejects the push even if the hook was bypassed; `AGENTS.md` asks for `git log --first-parent --merges -5 <target>` before any merge into a protected branch |
-| Code drifted from the plan; transformations shipped untested | Plan steps are machine-readable; `verify.sh` fails on files outside the plan and on uncovered changed lines |
+| Code drifted from the plan; transformations shipped untested | Plan steps are machine-readable and checked before you accept them; `verify.sh` fails on files outside the plan and on uncovered changed lines |
 | The agent piped `vf` into `tail` and a failing step was committed | `guard-git.sh` blocks `verify.py`, `vf` and `verify.sh` piped into another command; a redirect to a file passes |
 | A hook rewrote a file in another project | `ruff-fix.sh` leaves files of other repos alone; `guard-fs.sh` and `guard-git.sh` ask before the agent writes, edits or deletes a file outside the repo |
 
@@ -386,7 +376,7 @@ Rules in `AGENTS.md` and `SKILL.md` are advice the model can ignore. The guards 
 | `py.sh` | sourced by the wrappers; its `ak_find_py` is copied into the git hooks | The one place that finds Python |
 | `pre-push` | git | For a push to a protected branch every commit on the pushed range's first-parent line must be a merge commit; then runs `verify.sh` |
 | `verify.sh` | Claude Code `Stop` (`--hook`), `pre-push` (`--push`), by hand | The single "is this done?" gate; `--stages`, `guards.hook_stages`, `guards.push_stages` pick the stages per caller |
-| `plan-step.sh <field>` | `verify.sh`, the agent | Wrapper around `plan.py field` (no `jq`): `title mode files contract tests out-of-scope verify`; `--cumulative` for steps 1..active |
+| `plan-hook.sh check\|save` | Claude Code `PreToolUse` / `PostToolUse` (matcher `ExitPlanMode`) | `plan.py hook`: checks the plan before you are asked to accept it, keeps the accepted one for `pl apply`; see [plans](#plans) |
 | `ruff-fix.sh` | Claude Code `PostToolUse` (matcher `Edit\|Write`) | `ruff check --fix` and `ruff format` on the edited `.py` file only, and only when it belongs to this repository |
 | `lib.sh` | sourced | Config reading (`jq` on `.agentkit.json`), protected-branch matching, base branch, slug |
 
@@ -413,7 +403,7 @@ Rules in `AGENTS.md` and `SKILL.md` are advice the model can ignore. The guards 
 | Stage | Runs | Fails when |
 |---|---|---|
 | `lint` | `ruff check` and `ruff format --check` | any violation or unformatted file |
-| `tests` | `pytest --cov --cov-report=xml:<guards.coverage_xml>` | a test fails, or none is collected |
+| `tests` | `pytest --cov --cov-report=xml:<guards.coverage_xml>` | a test fails; none collected is a SKIP unless `verify.tests` is `true` |
 | `diff-cover` | coverage of the **changed lines only** against the base branch | below `fail_under` (default 90); skipped when tests failed |
 | `scope` | changed files against the `Files:` of plan steps **1..active** | `Out-of-plan file: X.` A file passes if a decision logged on this branch names its full path (`nt decide --topic scope --text "src/x.py: needed by step 1"`). Skipped without a plan (lite path) |
 
@@ -424,7 +414,8 @@ Rules in `AGENTS.md` and `SKILL.md` are advice the model can ignore. The guards 
 | `guard-git.sh`, `guard-fs.sh` from hook JSON on stdin | **exit 2** (stderr goes to the model; exit 1 would not block). "Ask" = JSON on stdout, exit 0. With arguments: exit 1 |
 | `verify.sh` | exit 1; **exit 2 with `--hook`** unless `stop_hook_active` is true |
 | `ruff-fix.sh` (`PostToolUse`) | exit 2 shows stderr to the agent (the edit already happened) |
-| `pre-push`, `plan-step.sh` | any non-zero |
+| `plan-hook.sh` | exit 2 before acceptance: the plan goes back to the agent |
+| `pre-push` | any non-zero |
 
 Debug output always goes to stderr; stdout is reserved for the "ask" JSON.
 
@@ -469,12 +460,14 @@ Opt out per stage, e.g. a repo with no tests yet: `{ "guards": { "pytest": false
 ```bash
 bash scripts/test-kit.sh            # all bash tests; or: bash scripts/test-kit.sh guard-git
 python -m unittest scripts/tests/test_guard_py.py   # guard.py: tokenizer, rules, paths, wrappers
+python -m unittest scripts/tests/test_plan_py.py    # plan.py: parser, check, apply, the plan-mode hook
+python -m unittest scripts/tests/test_verify_py.py  # verify.py: modes, config, fallbacks
 python tools/fp_sweep.py            # every documented command through the guards: must print BLOCK=0 ASK=0
-python tools/selftest.py            # installer, migration from a real 0.4.0 install, plan.py parity, guards
+python tools/selftest.py            # installer, migrations from real 0.4.0 and 0.5.0 installs, guards
 ```
 
-CI runs them on Ubuntu, Windows and macOS (the selftest job checks out with full history so the `v0.4.0` tag exists). `tools/gen_shipped_hashes.py` regenerates `tools/shipped_hashes.json` (the hashes the installer compares removed skills against).
+CI runs them on Ubuntu, Windows and macOS (the selftest job checks out with full history so the release tags exist). `tools/gen_shipped_hashes.py` regenerates `tools/shipped_hashes.json` (the hashes the installer compares removed skills against).
 
 ## Credits
 
-Patterns adapted from Anthropic's skill authoring best practices (progressive disclosure, degrees of freedom, utility scripts, validation loops), the `anthropics/skills` repository (SKILL.md format), `obra/superpowers` (plan-then-execute, verify before claiming done), Matt Pocock's "grill-me" (the design interview now inside writing-plans) and community commit skills.
+Patterns adapted from Anthropic's skill authoring best practices (progressive disclosure, degrees of freedom, utility scripts, validation loops), the `anthropics/skills` repository (SKILL.md format), `obra/superpowers` (plan-then-execute, verify before claiming done), Matt Pocock's "grill-me" (the design interview behind the asking rules in `AGENTS.md`) and community commit skills.
