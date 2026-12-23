@@ -80,6 +80,9 @@ jobs:
         run: python -m unittest scripts/tests/test_guard_py.py -v
       - name: Plan tests
         run: python -m unittest scripts/tests/test_plan_py.py -v
+      - name: Verify engine tests
+        shell: bash  # the tool stubs are bash scripts; same reason as the guard tests
+        run: python -m unittest scripts/tests/test_verify_py.py -v
       - name: False-positive sweep (docs commands through the guards)
         run: python tools/fp_sweep.py
 
