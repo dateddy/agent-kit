@@ -50,7 +50,7 @@ HOOK_CMD = "python .agentkit/skills/keeping-notes/scripts/notes.py brief"
 KIT = Path(__file__).resolve().parent.parent
 CORE_SCRIPTS = ("akcore.py", "plan.py", "verify.py", "run.py", "repomap.py")  # every install: AGENTS.md calls them
 GUARD_SCRIPTS = ("lib.sh", "py.sh", "guard-git.sh", "guard-fs.sh", "guard.py", "verify.sh", "ruff-fix.sh", "plan-hook.sh", "pre-push")
-GUARD_IGNORE = (".agentkit/coverage.xml", ".coverage")  # written by verify.sh
+VERIFY_IGNORE = (".agentkit/coverage.xml", ".coverage", ".agentkit/scripts/__pycache__/")  # written by a run of verify.py
 # bash fails on CR: with core.autocrlf=true git would check the scripts out with CRLF
 GUARD_EOL = ".agentkit/scripts/** text eol=lf"
 JQ_HINT = ("install jq (https://jqlang.org/download/): Windows `winget install jqlang.jq` (winget may not put it on\n"
@@ -702,8 +702,6 @@ def install_guards(repo: Path, team: bool, ask=None) -> int:
         exclude_local_settings(repo)
     if append_lines(repo / ".gitattributes", [GUARD_EOL]):
         print(f"update {repo / '.gitattributes'} ({GUARD_EOL}; then: git add --renormalize .agentkit/scripts)")
-    if append_lines(repo / ".gitignore", GUARD_IGNORE):
-        print(f"update {repo / '.gitignore'} ({', '.join(GUARD_IGNORE)})")
     d = hooks_dir(repo)
     if d is None:
         print(f"WARN {repo} is not the top level of a git repository — pre-push hook and merge.ff not set up")
@@ -831,6 +829,9 @@ def main() -> int:
     r = subprocess.run([sys.executable, str(canon / "keeping-notes" / "scripts" / "notes.py"), "init"],
                        cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace", env=CHILD_ENV)
     print(r.stdout.strip() or r.stderr.strip())
+    added = append_lines(repo / ".gitignore", VERIFY_IGNORE)
+    if added:
+        print(f"update {repo / '.gitignore'} ({', '.join(added)})")
     print(merge_gitattributes(repo))
     print(ensure_knowledge(repo))
     if not (repo / "FAILURES.md").exists():  # AGENTS.md asks for an entry per corrected mistake

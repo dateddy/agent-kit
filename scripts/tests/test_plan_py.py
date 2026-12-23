@@ -60,6 +60,27 @@ class ParserTests(unittest.TestCase):
         p = pl.parse("# Plan: x\r\n### Step 1: t\r\n- Contract: one\r\n- Contract: two\r\n  more\r\n")
         self.assertEqual(p["steps"][0]["Contract"], "two\nmore")
 
+    def test_a_code_block_belongs_to_its_field(self):
+        code = "```python\n# returns ids\ndef f():\n    return 1\n\n### not a heading\n- Tests: not_a_field\n```"
+        for sep in ("\n", " "):  # the block starts on its own line, or on the line of the field
+            p = pl.parse(f"# Plan: x\nOut of scope: the UI\n### Step 1: t\n- Contract:{sep}{code}\n- Tests: test_a\n- Out of scope: src/b.py\n")
+            s = p["steps"][0]
+            self.assertEqual((s["Tests"], s["Out of scope"], p["head"]["Out of scope"]), ("test_a", "src/b.py", "the UI"))
+            self.assertEqual(s["Contract"], code, "indentation and blank lines are kept")
+
+    def test_a_code_block_that_is_not_closed_does_not_swallow_the_next_step(self):
+        p = pl.parse("### Step 1: a\n- Contract: x\n```python\nf()\n- Tests: t1\n### Step 2: b\n- Contract:\n```\ng()\n```\n- Tests: t2\n")
+        self.assertEqual([s.get("Tests") for s in p["steps"]], ["t1", "t2"])
+
+    def test_a_plan_wrapped_in_a_code_block_is_still_read(self):
+        self.assertEqual([s["title"] for s in pl.parse(f"```markdown\n{GOOD}```\n")["steps"]], ["Parse input", "Write output"])
+
+    def test_placeholders_are_not_generics(self):
+        for bad in ("<step title>", "test_<case name>", "f(<some args>)", "TODO", "???"):
+            self.assertTrue(pl.PLACEHOLDER.search(bad), bad)
+        for ok in ("Map<string, number>", "f(): Promise<Map<string, number>>", "Array<string | null>", "List<int>"):
+            self.assertFalse(pl.PLACEHOLDER.search(ok), ok)
+
     def test_split_files(self):
         self.assertEqual(pl.split_files("src/a.py, `b.py` (new)\nc.py (NEW), d.py (mới)"),
                          [("src/a.py", False), ("b.py", True), ("c.py", True), ("d.py", True)])
@@ -135,6 +156,32 @@ class CheckTests(RepoCase):
                 self.assertEqual(rc, 1, out)
                 self.assertIn(want, out)
 
+    def test_a_file_created_by_an_earlier_step_exists_for_the_later_ones(self):
+        rc, out = self.check(GOOD.replace("src/b.py (mới), src/a.py", "tests/test_a.py, src/a.py"))
+        self.assertEqual(rc, 0, out)
+        rc, out = self.check(GOOD.replace("src/a.py, `tests", "src/b.py, `tests"))  # step 2 creates it, step 1 comes before
+        self.assertEqual(rc, 1, out)
+        self.assertIn("step 1: 'src/b.py' does not exist", out)
+
+    def test_a_file_the_branch_deleted_passes_but_one_deleted_before_it_blocks(self):
+        self.write("src/ancient.py", "x = 1\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "feat: ancient")
+        git(self.repo, "rm", "-q", "src/ancient.py")
+        git(self.repo, "commit", "-q", "-m", "refactor: drop ancient")
+        git(self.repo, "switch", "-q", "-c", "feat/x")
+        self.write("notes/tasks/feat--x.plan.md", GOOD)
+        self.assertEqual(self.run_pl("apply")[0], 0)
+        git(self.repo, "rm", "-q", "src/a.py")
+        rc, out, _ = self.run_pl("apply")
+        self.assertEqual(rc, 0, f"deleted, not committed: {out}")
+        git(self.repo, "commit", "-q", "-m", "refactor: drop a")
+        rc, out, _ = self.run_pl("apply")
+        self.assertEqual(rc, 0, f"deleted in a commit of the branch: {out}")
+        rc, out = self.check(GOOD.replace("src/a.py, `tests", "src/ancient.py, `tests"))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("'src/ancient.py' does not exist", out)
+
     def test_warns(self):
         for old, new, want in (
             ("Tests: test_write", "Tests: none", "step 2: no tests"),
@@ -209,6 +256,16 @@ class HookTests(RepoCase):
         os.utime(self.repo / pl.ACCEPTED, (old, old))
         self.assertEqual(self.run_pl("apply")[0], 0)
         self.assertIn("# Plan: mine", mine.read_text(encoding="utf-8"))
+
+    def test_the_hook_json_is_utf8_whatever_the_console_encoding(self):
+        plan = GOOD.replace("demo", "Thêm tìm kiếm").replace("Parse input", "Đọc dữ liệu")
+        for event in ("PreToolUse", "PostToolUse"):
+            data = {"hook_event_name": event, "tool_name": "ExitPlanMode", "cwd": str(self.repo), "tool_input": {"plan": plan}}
+            p = subprocess.run([sys.executable, str(PLAN), "hook"], cwd=self.repo, capture_output=True,
+                               input=json.dumps(data, ensure_ascii=False).encode("utf-8"),
+                               env={**os.environ, "PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252:replace"})
+            self.assertEqual(p.returncode, 0, p.stderr.decode("utf-8", "replace"))
+        self.assertEqual((self.repo / pl.ACCEPTED).read_text(encoding="utf-8"), plan)
 
     def test_a_blocked_accepted_plan_stays_for_the_fix(self):
         self.hook("PostToolUse", GOOD.replace("src/a.py, `tests", "src/nope.py, `tests"))

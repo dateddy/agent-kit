@@ -1064,8 +1064,12 @@ def b4(t: T):
         code, out = run([sys.executable, d / ".agentkit" / path, "--help"], d)
         check(code == 0, f"{path} --help: exit {code}: {out[:200]}")
     check("<!--if" not in text and "`ex run" not in text, "conditional or removed-skill line leaked into AGENTS.md")
+    ignore = (d / ".gitignore").read_text(encoding="utf-8")
+    for made in (".agentkit/coverage.xml", ".coverage", ".agentkit/scripts/__pycache__/x.pyc"):
+        check(git(d, "check-ignore", made).strip() == made, f"a run of vf leaves {made} for git to see: {ignore!r}")
     code, out = kit("install", str(d), cwd=t.base)
     check(code == 0 and skills_in(d) == ALL_NOW, f"re-run changed the set: {sorted(skills_in(d))}")
+    check((d / ".gitignore").read_text(encoding="utf-8") == ignore, "re-run changed .gitignore")
 
 
 @scenario("B5", "--with was removed in 0.5.0: any value exits 1, names the CHANGELOG and writes nothing")

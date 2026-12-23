@@ -50,7 +50,7 @@ class VerifyCase(unittest.TestCase):
         cls.bin.mkdir()
         for name, body in STUBS.items():
             p = cls.bin / name
-            p.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8", newline="\n")
+            p.write_bytes(("#!/usr/bin/env bash\n" + body).encode("utf-8"))  # LF; write_text(newline=) needs Python 3.10
             p.chmod(0o755)
         # without the stub on PATH pytest is missing, also when the interpreter running these tests has the package
         cls.nomod = cls.tmp / "nomod"
@@ -77,7 +77,7 @@ class VerifyCase(unittest.TestCase):
     def commit(self, path, text="x\n"):
         p = self.repo / path
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text, encoding="utf-8", newline="\n")
+        p.write_bytes(text.encode("utf-8"))
         git(self.repo, "add", "--", path)
         git(self.repo, "commit", "-q", "-m", f"feat: {path}")
 
@@ -211,7 +211,7 @@ class EditModeTests(VerifyCase):
         for rel in ("m.py", "scripts/s.py", "tools/t.py"):
             f = self.repo / rel
             f.parent.mkdir(parents=True, exist_ok=True)
-            f.write_text(ugly, encoding="utf-8", newline="")
+            f.write_bytes(ugly.encode("utf-8"))
             rc, out, err = self.edit(f)
             self.assertEqual((rc, out, err), (0, "", ""), rel)
             self.assertEqual(f.read_text(encoding="utf-8"), ugly, f"{rel} was rewritten")
@@ -256,6 +256,24 @@ class AutoToolTests(VerifyCase):
         self.cfg({"verify": {"lint": False, "tests": False}})  # switched off on purpose: the user's choice
         rc, _, err = self.run_v(env={"PATH": self.path_with()})
         self.assertEqual(rc, 0, err)
+
+    def test_ruff_on_a_repo_without_python_is_a_skip_not_a_pass(self):
+        self.branch()
+        self.commit("app.js")
+        self.commit(".agentkit/scripts/plan.py")  # the kit's own scripts are not the project's python
+        self.commit(".claude/skills/x/scripts/x.py")
+        path = self.path_with("ruff")
+        rc, _, err = self.run_v(env={"PATH": path})
+        self.assertEqual(rc, 2, err)
+        self.assertIn("lint        SKIP  no python files", err)
+        self.assertIn("VERDICT: NOTHING VERIFIED (exit 2)", err)
+        self.assertNotIn("ruff", self.calls())
+        for mode in ("--hook", "--push"):
+            self.assertEqual(self.run_v(mode, stdin="{}", env={"PATH": path})[0], 0, mode)
+        (self.repo / "tool.py").write_text("x = 1\n", encoding="utf-8")  # untracked counts
+        rc, _, err = self.run_v(env={"PATH": path})
+        self.assertEqual(rc, 0, err)
+        self.assertIn("lint        PASS", err)
 
     def unittest_repo(self, value=1):
         self.branch()
@@ -489,7 +507,7 @@ class ScopeTests(VerifyCase):
         self.branch("feat/x")
         notes = self.repo / "notes" / "tasks"
         notes.mkdir(parents=True)
-        (notes / "feat--x.plan.md").write_text(PLAN, encoding="utf-8", newline="\n")
+        (notes / "feat--x.plan.md").write_bytes(PLAN.encode("utf-8"))
         note = "# Task: demo\n- branch: feat/x\n\n## Plan\n- [ ] 1. Parse\n\n## Next\nx\n"
         (notes / "feat--x.md").write_bytes((note.replace("\n", "\r\n") if crlf else note).encode("utf-8"))
 

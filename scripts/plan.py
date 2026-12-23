@@ -48,8 +48,9 @@ FIELD_LINE = re.compile(r"^(?:-\s+)?(" + "|".join(dict.fromkeys(HEAD_FIELDS + ST
 NEW_MARK = re.compile(r"\s*\((?:new|mới)\)\s*$", re.I)
 NO_TESTS = re.compile(r"(none|n/?a|-|—|không)", re.I)
 MANUAL = re.compile(r"\b(manual(ly)?|visually|by hand|eyeball|thủ công|xem bằng mắt)\b", re.I)
-# template placeholders look like "<step title>" (contain a space); generics like List<int> do not
-PLACEHOLDER = re.compile(r"\b(TODO|TBD|FIXME|XXX)\b|\?\?\?|<[a-z][^<>\n]*\s[^<>\n]*>")
+# template placeholders look like "<step title>" (contain a space); generics do not (List<int>) or follow a name (Map<string, number>)
+PLACEHOLDER = re.compile(r"\b(TODO|TBD|FIXME|XXX)\b|\?\?\?|(?<![A-Za-z0-9])<[a-z][^<>\n]*\s[^<>\n]*>")
+FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 LITE = re.compile(r"^[\s>*_-]*Lite[*_]*:[*_ \t]*([^\s<].*)$", re.M)
 MAX_STEPS_WARN = 8  # beyond this a plan is better split into separate tasks/branches
 ACCEPTED = Path(".agentkit") / "state" / "accepted-plan.md"
@@ -69,13 +70,34 @@ def write(p: Path, text: str) -> None:
     p.write_bytes(text.encode("utf-8"))
 
 
+def fence_end(lines: list[str], i: int, opening: str) -> int:
+    """Index of the line that closes the code block `opening` (the text that starts on line i) opens, or i when it opens none.
+    A block that is never closed, or that would swallow the next step, is not a block: its text is read as usual."""
+    m = FENCE.match(opening)
+    if not m:
+        return i
+    close = re.compile(rf"^\s*{re.escape(m[1][0])}{{{len(m[1])},}}\s*$")
+    for j in range(i + 1, len(lines)):
+        if close.match(lines[j]):
+            return j
+        if STEP_LINE.match(lines[j]):
+            break
+    return i
+
+
 def parse(text: str) -> dict:
-    """{"goal", "head": {field: value}, "steps": [{"n", "title", <field>: value}]}; a repeated field replaces the earlier one."""
+    """{"goal", "head": {field: value}, "steps": [{"n", "title", <field>: value}]}; a repeated field replaces the earlier one.
+    A code block inside a field belongs to that field as it is: a `# comment` in it is not a heading."""
     plan: dict = {"goal": "", "head": {}, "steps": []}
     cur: dict | None = None  # the step being read, None = the head
     field = ""  # the field a continuation line belongs to
-    for raw in text.replace("\r", "").split("\n"):
-        line = raw.rstrip()
+    lines = [x.rstrip() for x in text.replace("\r", "").split("\n")]
+    end = -1  # last line of the code block being read
+    for i, line in enumerate(lines):
+        tgt = plan["head"] if cur is None else cur
+        if i <= end:
+            tgt[field] += "\n" + line
+            continue
         m = STEP_LINE.match(line)
         if line.startswith("# Plan:"):
             plan["goal"] = line[7:].strip()
@@ -87,11 +109,12 @@ def parse(text: str) -> dict:
         elif FIELD_LINE.match(line):
             key, val = FIELD_LINE.match(line).groups()
             if key in (HEAD_FIELDS if cur is None else STEP_FIELDS):
-                (plan["head"] if cur is None else cur)[key] = val.strip()
+                tgt[key] = val.strip()
                 field = key
+                end = fence_end(lines, i, val)
         elif field and line.strip():  # continuation line
-            tgt = plan["head"] if cur is None else cur
-            tgt[field] = (tgt[field] + "\n" + line.strip()).strip()
+            end = fence_end(lines, i, line)
+            tgt[field] = (tgt[field] + "\n" + (line if end > i else line.strip())).strip()
     return plan
 
 
@@ -182,6 +205,15 @@ def load_decisions(path: Path) -> dict[str, str | None]:
 
 
 # ---------------------------------------------------------------- check
+def deleted_on_branch(fp: str, r: Path) -> bool:
+    """A path that is gone because this branch's work removed it (not committed yet, or in a commit since the base branch)."""
+    if ak.git(["cat-file", "-e", f"HEAD:{fp}"], r)[0] == 0:
+        return True
+    base = ak.Cfg(r, warn=False).base_ref()
+    return bool(base and ak.git_lines(["log", "-1", "--format=%h", "--no-renames", "--diff-filter=D", f"{base}..HEAD",
+                                       "--", f":(literal){fp}"], r))
+
+
 def check_text(text: str, r: Path) -> tuple[list[str], list[str], dict]:
     """(BLOCK messages, WARN messages, parsed plan)."""
     plan = parse(text)
@@ -204,6 +236,7 @@ def check_text(text: str, r: Path) -> tuple[list[str], list[str], dict]:
     if len(steps) > MAX_STEPS_WARN:
         warns.append(f"{len(steps)} steps — consider splitting into smaller tasks/branches")
     spots = [("goal", plan["goal"]), *head.items()]
+    made: set[str] = set()  # files an earlier step creates
     for i, s in enumerate(steps, 1):
         tag = f"step {s['n']}"
         if s["n"] != i:
@@ -213,11 +246,13 @@ def check_text(text: str, r: Path) -> tuple[list[str], list[str], dict]:
         errs += [f"{tag}: missing '{f}:'" for f in STEP_FIELDS if f not in OPTIONAL and not s.get(f)]
         if NO_TESTS.fullmatch(s.get("Tests", "")):
             warns.append(f"{tag}: no tests — name the tests that define done, or say in Contract why none apply")
-        for fp, new in split_files(s.get("Files", "")):
+        files = split_files(s.get("Files", ""))
+        for fp, new in files:
             if any(c in fp for c in "*?"):
                 warns.append(f"{tag}: glob '{fp}' — list concrete files so the executor does not search")
-            elif not new and not (r / fp).exists():
+            elif not new and fp not in made and not (r / fp).exists() and not deleted_on_branch(fp, r):
                 errs.append(f"{tag}: '{fp}' does not exist — fix the path or mark it '(new)'")
+        made |= {fp for fp, new in files if new}
         if MANUAL.search(s.get("Verify", "")):
             warns.append(f"{tag}: manual verification — prefer a command (test, script, curl)")
         spots += [(f"{tag} {k}", s[k]) for k in ("title", *STEP_FIELDS) if s.get(k)]
@@ -383,7 +418,8 @@ def hook_post(text: str, r: Path) -> int:
 
 def cmd_hook(a, r):
     try:
-        data = as_dict(json.loads(sys.stdin.read() or "{}"))
+        # bytes, not sys.stdin.read(): the hook JSON is UTF-8, the default encoding of a Windows console is not
+        data = as_dict(json.loads(sys.stdin.buffer.read().decode("utf-8", "replace") or "{}"))
     except ValueError:
         return OK
     if data.get("tool_name") != "ExitPlanMode":

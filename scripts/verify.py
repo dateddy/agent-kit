@@ -314,6 +314,12 @@ def format_with_lint(ctx: Ctx) -> bool:
     return disabled(ctx, "format") is None and not custom_cmd(ctx, "format") and "format" not in ctx.detected
 
 
+def has_python(root: Path) -> bool:
+    """A file for ruff to read: tracked or untracked, not ignored, and not one of the kit's own scripts (RUFF_EXCLUDE)."""
+    skip = [f":(exclude){d}" for d in RUFF_EXCLUDE[1::2]]
+    return bool(ak.git_lines(["ls-files", "--cached", "--others", "--exclude-standard", "--", "*.py", "*.pyi", "*.ipynb", *skip], root))
+
+
 def stage_ruff(ctx: Ctx, stage: str) -> Res:
     """lint = ruff check (+ ruff format --check); format = a formatter other than ruff, or ruff format --check alone."""
     cmd = custom_cmd(ctx, stage)
@@ -330,6 +336,8 @@ def stage_ruff(ctx: Ctx, stage: str) -> Res:
     miss = missing_tool(ctx, argv[0].split()[0], stage, "ruff_cmd")
     if miss:
         return miss
+    if targets == ["."] and not has_python(ctx.root):
+        return Res("SKIP", "no python files")  # ruff exits 0 on nothing, which is not a PASS
     rc, out = ak.run_argv(argv, ctx.root)
     if stage == "lint" and format_with_lint(ctx):
         rc2, out2 = ak.run_argv(ruff_argv(ctx, "format", targets), ctx.root)

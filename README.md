@@ -96,6 +96,7 @@ What it does (safe to re-run; it never overwrites your files):
 | `AGENTS.md`, `CLAUDE.md` | Rules for every agent (created if missing; the part above the `Project-specific rules` marker is regenerated, yours is never touched); `CLAUDE.md` is `@AGENTS.md` plus Claude Code extras |
 | `.agentkit.json` | Configuration (created if missing) |
 | `notes/decisions.md`, `notes/knowledge.md`, `.gitignore` rule for `notes/tasks/` | Notes layout; `knowledge.md` starts as a header |
+| `.gitignore` rules for `.agentkit/coverage.xml`, `.coverage`, `.agentkit/scripts/__pycache__/` | What a run of `vf` leaves behind |
 
 Commit `.agentkit/skills`, `.agentkit/scripts`, `.claude/`, `AGENTS.md`, `CLAUDE.md`, `.agentkit.json`, `notes/decisions.md` and `notes/knowledge.md`. Logs (`.agentkit/logs/`) ignore themselves.
 
@@ -187,7 +188,7 @@ Other headings and prose may surround the contract; only the fields are checked.
 | `pl check` rule | Result |
 |---|---|
 | Every step has Files, Contract, Tests, Out of scope | BLOCK if missing |
-| Every listed file exists, or is marked `(new)` | BLOCK otherwise (no hallucinated paths) |
+| Every listed file exists, is marked `(new)` in this or an earlier step, or was deleted on this branch | BLOCK otherwise (no hallucinated paths) |
 | No `TODO`, `TBD`, `???`, `<placeholder text>`; steps numbered 1..N | BLOCK |
 | `Decisions:` id not in `notes/decisions.md` | BLOCK; a superseded id WARNs and names the replacement |
 | Manual verification, no tests, glob in Files, no `Done when:`, more than 8 steps | WARN |
@@ -426,7 +427,7 @@ python agent-kit/tools/install.py path/to/repo --guards           # personal tri
 python agent-kit/tools/install.py path/to/repo --guards --team    # team-wide: hooks in .claude/settings.json (commit it)
 ```
 
-`.agentkit/scripts/` is copied (commit it with `--team`); `.gitattributes` gets `.agentkit/scripts/** text eol=lf` (bash fails on CR; then `git add --renormalize .agentkit/scripts`). Existing settings are **merged, never overwritten**; an invalid-JSON settings file is left untouched with exit 2. An existing `pre-push` hook is kept (the kit's block goes after its shebang). `.agentkit/coverage.xml` and `.coverage` go into `.gitignore`. The installer prints what `git config merge.ff false` does and asks `[y/N]`; without a terminal it changes nothing. The Claude Code hook JSON follows https://code.claude.com/docs/en/hooks and is checked by tests that feed the scripts hook-shaped JSON; it has not been exercised in a live session.
+`.agentkit/scripts/` is copied (commit it with `--team`); `.gitattributes` gets `.agentkit/scripts/** text eol=lf` (bash fails on CR; then `git add --renormalize .agentkit/scripts`). Existing settings are **merged, never overwritten**; an invalid-JSON settings file is left untouched with exit 2. An existing `pre-push` hook is kept (the kit's block goes after its shebang). The installer prints what `git config merge.ff false` does and asks `[y/N]`; without a terminal it changes nothing. The Claude Code hook JSON follows https://code.claude.com/docs/en/hooks and is checked by tests that feed the scripts hook-shaped JSON; it has not been exercised in a live session.
 
 ### Configuration (guards)
 
