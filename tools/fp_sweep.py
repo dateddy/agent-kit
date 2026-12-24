@@ -5,7 +5,7 @@
   python tools/fp_sweep.py --perf     time guard.py: median of 20 runs of `edit` and of `bash` with a long command
   python tools/fp_sweep.py -v         also list the commands that were allowed
 
-Where the commands come from: fenced code blocks of README.md, templates/**/*.md and skills/*/SKILL.md whose language is
+Where the commands come from: fenced code blocks of README.md, docs/*.md, templates/**/*.md and skills/*/SKILL.md whose language is
 bash, sh, shell, zsh, console or empty (continuation lines joined, a leading "$ " dropped, comment lines skipped). Docs that
 show a command the guard is meant to stop go in a ```text block, or carry `# fp-sweep: skip` at the end of the line.
 
@@ -69,6 +69,7 @@ def extract_commands(text: str) -> list[tuple[int, str]]:
 
 def doc_files(root: Path) -> list[Path]:
     files = [root / "README.md"]
+    files += sorted((root / "docs").glob("*.md"))
     files += sorted((root / "templates").rglob("*.md"))
     files += sorted((root / "skills").glob("*/SKILL.md"))
     return [f for f in files if f.is_file()]

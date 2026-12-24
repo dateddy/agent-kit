@@ -937,7 +937,7 @@ def branches_gone(names: list[str], cwd: Optional[str] = None) -> bool:
 
 
 def guard_destructive(cfg: Config, sub: str, args: list[str], cwd: Optional[str] = None) -> Decision:
-    """Git commands that throw work away. Which ones: see the table in README (Guards).
+    """Git commands that throw work away. Which ones: see the table in docs/reference.md (Guards).
 
     `git branch -D` of local branches whose upstream is gone is allowed (never a protected one, never under
     guards.destructive=block); `cwd` is where `git branch -vv` is asked.
