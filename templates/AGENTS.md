@@ -1,28 +1,38 @@
 # Agent rules
 
 Skills live in `.agentkit/skills/<name>/` — read a skill's SKILL.md before the work it covers.
-Short names used below (run with `python`; paths relative to `.agentkit/skills/`):
+Short names used below (run with `python`; paths relative to `.agentkit/`):
 {{SHORT_NAMES}}
 
 ## Mode: question or task
 - Message starts with `?` → **question mode**: read-only. Read, search and run read-only commands; do not edit files, commit, or touch task notes. Answer concisely, then stop.
-- Starts with `/task` or `task:` → follow **writing-plans** (Frame first).
-- No prefix and the message asks for a change (add, fix, implement, refactor, remove, rename, commit…) → **task mode**.
-- No prefix and unclear → treat as a question; end with one line offering to do it.
+- The message asks for a change (add, fix, implement, refactor, remove, rename, commit…) → **task mode**.
+- Unclear → treat as a question; end with one line offering to do it.
 
-## Task lifecycle
-1. Start of session: `nt brief`. Trust it over re-exploring; read only what it points to.
-2. Task → writing-plans: its Frame always runs and asks only about gaps that a lookup cannot close. ≤2 files and no architecture decision → lite path: no plan file, assumptions go in the commit body under `Assumptions:`. Otherwise plan first; after it is accepted: branch (`git switch -c feat/short-name`), save plan, `pl check`, `pl apply`.
-3. Per step: `pl step N` → implement → `vf` → `nt task --check N --done "…" --next "…"` → commit (`/commit`). Before editing a module: `rmap --zone <file>`. Inner loop: `vf --affected`; the full `vf` is still required before commit.
-4. Done only when `vf` exits 0 after the last edit (never pipe it; the VERDICT line is authoritative). If the guards are installed (`install.py --guards`), their `verify.sh` must exit 0 too. Never weaken tests to pass.
-5. Decision settled by the user → `nt decide --topic … --text … --why …`.
-6. Something fails → debugging-systematically: `dbg open --layer code|data|llm …`, no guess-and-edit.
+## Before planning
+1. Load context in proportion: `nt brief` and grep; for a large task also `rmap --zone <file>` and `git log --oneline -10`. Never ask what a lookup answers.
+2. Each unclear point (goal, scope edges, edge-case inputs, callers, "done when"): look it up, or list an easy-to-reverse default under `Assumptions:`, or ask. At most 5 questions per round, as many rounds as needed, each with a recommendation and a one-line reason.
+3. **Architecture is the user's decision, never an assumption:** new dependency, schema or storage, public API, new module, concurrency, auth, infra or CI. Record each answer with `nt decide`.
+
+## Plan
+- **Small** (≤2 files, no architecture decision): state the change and assumptions in 1-3 lines, then work; assumptions also go in the commit body. In plan mode add a line `Lite: <why no steps are needed>`.
+- **Else:** full plan, in plan mode if the agent has one, in the format `pl template` prints. The plan is the executor's prompt: a step that still needs a search or a design choice is unfinished. 2-8 steps, each leaves the code working; `Files` lists every file the step touches (others fail the scope check); `Tests` are concrete names, written before the code.
+- **Accepted** → `git switch -c feat/short-name` → `pl apply`. If no hook saved the plan (`install.py --guards` in Claude Code does), save it to `pl path` first.
+- **Changed:** small fix → edit the plan file, `pl apply`. New direction → stop, tell the user why, plan again.
+
+## Work
+1. Start of session: `nt brief`. Trust it over re-exploring.
+2. Per step: `pl step N` (read only that) → tests first → implement → `vf` → `nt task --check N --done "…" --next "…"` → commit (`/commit`). Before editing a module: `rmap --zone <file>`.
+3. **Done only when `vf` exits 0 after the last edit**; quote its VERDICT line, never pipe it. `vf --affected` is for the inner loop only. Exit 2 → tell the user and wait.
+4. Never weaken tests to pass (delete, skip, loosen, change expected values). If a test is really wrong, say why and get the user's OK first.
+5. Something fails → debugging-systematically; no guess-and-edit.
 
 ## Failure log
 - Every mistake of yours that the user corrects gets an entry in `FAILURES.md` (date, what happened, root cause, control). The entry must name a control; prefer a script or hook that always runs over a new instruction line.
 
 ## Knowledge
-- When it took you 3 or more tries to find the right way with this environment or a tool, or the user corrects a wrong claim you made about the repo: add one line to `notes/knowledge.md` (`- <fact>; <right way> (verified YYYY-MM-DD: <command or evidence>)`) and say so in one line in your reply. Never record bugs (dbg), decisions (`nt decide`) or your own mistakes (FAILURES.md) there.
+- The user settles a direction → `nt decide --topic … --text … --why …`.
+- When it took you 3 or more tries to find the right way with this environment or a tool, or the user corrects a wrong claim you made about the repo: add one line to `notes/knowledge.md` (`- <fact>; <right way> (verified YYYY-MM-DD: <command or evidence>)`) and say so in one line in your reply. Never record bugs (their cause goes in the fix commit), decisions (`nt decide`) or your own mistakes (FAILURES.md) there.
 
 ## Scripts decide, you write
 - Exit codes: 0 OK · 2 WARN → show the user and wait for yes · 1 BLOCK → fix and re-run. Never bypass a BLOCK.

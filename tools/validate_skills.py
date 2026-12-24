@@ -25,8 +25,8 @@ BODY_MAX = 500          # Anthropic hard guidance
 BODY_TARGET = 150       # this kit's own budget: SKILL.md should stay lean
 SHELL_CMDS = {"rm", "mv", "cp", "ls", "cat", "cd", "mkdir", "rmdir", "touch", "chmod", "chown", "ln", "kill", "ps",
               "grep", "find", "sed", "awk", "head", "tail", "echo", "sort", "diff", "tar", "make", "test", "which"}
-# where a short name is defined: "(`x`)", "`x` = skill", "`x` skill/scripts/file.py"
-DEFINE_RE = re.compile(r"\(`(\w+)`\)|`(\w+)`\s*=|`(\w+)`\s+[\w-]+/scripts/")
+# where a short name is defined: "(`x`)", "`x` = skill", "`x` scripts/file.py", "`x` skill/scripts/file.py"
+DEFINE_RE = re.compile(r"\(`(\w+)`\)|`(\w+)`\s*=|`(\w+)`\s+(?:[\w-]+/)*scripts/")
 TOK = 4                 # rough chars per token for English markdown
 BASELINE_TAG = "v0.4.0"  # the release the 0.5.0 slim-down is measured against
 

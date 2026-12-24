@@ -1,8 +1,8 @@
 {
   "verify": {
-    "test": "python tools/selftest.py",
+    "tests": "python tools/selftest.py",
     "lint": "ruff check .",
-    "typecheck": null,
-    "format": null
+    "format": null,
+    "typecheck": null
   }
 }

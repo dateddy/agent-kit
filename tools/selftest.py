@@ -26,13 +26,12 @@ from pathlib import Path
 KIT = Path(__file__).resolve().parent.parent
 SK = KIT / "skills"
 SCRIPTS = {
-    "pl": SK / "writing-plans/scripts/plan.py",
+    "pl": KIT / "scripts/plan.py",
     "nt": SK / "keeping-notes/scripts/notes.py",
     "gk": KIT / "scripts/gitkit.py",
-    "vf": SK / "verifying-changes/scripts/verify.py",
-    "rmap": SK / "economizing-context/scripts/repomap.py",
-    "run": SK / "economizing-context/scripts/run.py",
-    "dbg": SK / "debugging-systematically/scripts/dbg.py",
+    "vf": KIT / "scripts/verify.py",
+    "rmap": KIT / "scripts/repomap.py",
+    "run": KIT / "scripts/run.py",
     "validate": KIT / "tools/validate_skills.py",
     "install": KIT / "tools/install.py",
 }
@@ -73,6 +72,7 @@ def rmtree(p: Path) -> None:
 
 def child_env(extra: dict | None = None, force_cp1252: bool = False) -> dict:
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+    env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(tempfile.gettempdir()))  # a stray ~/.git is not our repo
     if CP1252 or force_cp1252:
         env["PYTHONIOENCODING"] = "cp1252"
     env.update(extra or {})
@@ -180,29 +180,30 @@ def a2(t: T):
     check(f"step 1: {VI}" in out, f"title garbled or missing: {out[:300]}")
 
 
-@scenario("A3a", "unittest-only repo with no config files: test gate runs and passes")
+NO_TOOLS = {"verify": {"lint": False, "diff_cover": False}}  # only the tests stage, whatever this machine has installed
+
+
+@scenario("A3a", "unittest-only repo with no test config: the tests stage runs and passes, with or without pytest")
 def a3a(t: T):
-    d = t.repo(files={"tests/test_x.py": UT_TEST})
+    d = t.repo(files={"tests/test_x.py": UT_TEST, ".agentkit.json": json.dumps(NO_TOOLS)})
     code, out = kit("vf", cwd=d)
     check(code == 0, f"exit {code}: {out[:400]}")
-    check("test       PASS" in out and "VERDICT: PASS (exit 0)" in out, f"no passing test gate: {out[:400]}")
+    check("tests       PASS" in out and "VERDICT: PASS (exit 0)" in out, f"no passing tests stage: {out[:400]}")
 
 
-@scenario("A3b", "broken pytest falls back to unittest")
+@scenario("A3b", "broken pytest falls back to unittest and says why")
 def a3b(t: T):
     fake = t.sub("fakepkgs") / "pytest"
-    t.write(fake, {"__init__.py": "", "__main__.py": "raise ImportError('No module named coverage')\n"})
-    d = t.repo(files={"tests/test_x.py": UT_TEST})
+    t.write(fake, {"__init__.py": "raise ImportError('No module named coverage')\n"})
+    d = t.repo(files={"tests/test_x.py": UT_TEST, ".agentkit.json": json.dumps(NO_TOOLS)})
     env = {"PYTHONPATH": str(fake.parent) + os.pathsep + os.environ.get("PYTHONPATH", "")}
-    code, out = kit("vf", "--detect", cwd=d, env=env)
-    check("unittest" in out and "pytest not runnable" in out, f"--detect does not explain: {out[:400]}")
     code, out = kit("vf", cwd=d, env=env)
-    check(code == 0 and "test       PASS" in out, f"exit {code}: {out[:400]}")
+    check(code == 0 and "tests       PASS" in out and "ran unittest" in out, f"exit {code}: {out[:400]}")
 
 
 @scenario("A3c", "no tests at all: NOTHING VERIFIED (exit 2)")
 def a3c(t: T):
-    d = t.repo()
+    d = t.repo(files={".agentkit.json": json.dumps(NO_TOOLS)})
     code, out = kit("vf", cwd=d)
     check(code == 2 and "NOTHING VERIFIED (exit 2)" in out, f"exit {code}: {out[:300]}")
 
@@ -352,6 +353,8 @@ def affected_repo(t: T, name: str) -> Path:
                            "    def test_c(self):\n        self.assertEqual(c.X, 1)\n",
         "tests/test_d.py": "import unittest\nimport d\n\n\nclass T(unittest.TestCase):\n"
                            "    def test_d(self):\n        self.assertEqual(d.Y, 3)\n",   # fails on purpose
+        "conftest.py": "",  # puts the repo root on sys.path for pytest
+        ".agentkit.json": json.dumps(NO_TOOLS),
     })
     t.write(d, {"c.py": "X = 1\n# touched\n"})
     return d
@@ -369,21 +372,19 @@ def b2a(t: T):
 @scenario("AF2", "vf --affected without repomap falls back to the full test gate and says why")
 def b2b(t: T):
     d = affected_repo(t, "r")
-    lone = t.sub("lone") / "verifying-changes"
-    shutil.copytree(SK / "verifying-changes", lone, ignore=shutil.ignore_patterns("__pycache__"))
-    code, out = run([sys.executable, lone / "scripts" / "verify.py", "--affected"], d)
-    check(code == 1 and "affected:" in out and "ran full test gate" in out and "(affected only)" not in out,
+    lone = t.sub("lone")
+    for n in ("verify.py", "akcore.py", "plan.py"):
+        shutil.copy(KIT / "scripts" / n, lone / n)
+    code, out = run([sys.executable, lone / "verify.py", "--affected"], d)
+    check(code == 1 and "affected:" in out and "ran the full test stage" in out and "(affected only)" not in out,
           f"exit {code}: {out[:400]}")
 
 
-# ================================================================ B3 decisions in plans, /grill
+# ================================================================ B3 decisions in plans
 def plan_with(decisions: str) -> str:
     return ("# Plan: demo\nConstraints: none\nDone when: `a.py` exits 0\nOut of scope: none\n"
             f"Decisions: {decisions}\n\n### Step 1: Add a\n- Files: a.py (new)\n"
             "- Contract: create a.py\n- Tests: test_a\n- Out of scope: none\n- Verify: python a.py\n")
-
-OLD_PLAN = ("# Plan: demo\nConstraints: none\nDone when: `a.py` exits 0\nOut of scope: none\n\n"
-            "## 1. Add a\nFiles: a.py (new)\nDo: create a.py\nVerify: python a.py\nDone: exit 0\n")
 
 
 def new_id(out: str, prefix: str) -> str:
@@ -431,64 +432,25 @@ def dc3(t: T):
     check(code == 2 and second in out, f"exit {code}: {out[:300]}")
 
 
-@scenario("DC4", "grill is part of writing-plans: no grilling-designs skill, no /grill command, a decision-tree reference")
-def dc4(t: T):
+@scenario("PL1", "0.6.0 layout: AGENTS.md carries the framing rules and the plan rules; no planning skill, no /task command")
+def pl1(t: T):
     d = t.repo()
     code, out = kit("install", str(d), cwd=t.base)
     check(code == 0, f"install exit {code}: {out[:300]}")
-    check(not (d / ".agentkit/skills/grilling-designs").exists(), "grilling-designs must not be installed")
-    check(not (d / ".claude/commands/grill.md").exists() and (d / ".claude/commands/task.md").is_file(),
-          "only /task is a command now")
-    tree = d / ".agentkit/skills/writing-plans/reference/decision-tree.md"
-    check(tree.is_file() and "nt decide" in tree.read_text(encoding="utf-8"), "decision-tree.md not installed")
-    skill = (d / ".agentkit/skills/writing-plans/SKILL.md").read_text(encoding="utf-8")
-    check(len(skill.splitlines()) <= 45 and "grill" not in skill.lower().replace("grill-me", ""), "SKILL.md too long or mentions /grill")
+    check(not (d / ".claude/commands").exists(), "the kit ships no slash command")
+    rules = (d / "AGENTS.md").read_text(encoding="utf-8")
+    for needle in ("Architecture is the user's decision", "Lite: <why", "pl template", "pl apply", "nt decide"):
+        check(needle in rules, f"AGENTS.md lacks {needle!r}")
+    code, out = run([sys.executable, d / ".agentkit/scripts/plan.py", "template"], d)
+    check(code == 0 and "### Step 1:" in out and "- Contract:" in out, f"template: {out[:300]}")
 
 
-# ================================================================ plan step format
-@scenario("PL1", "plan check: an old-format step WARNs (exit 2) and says how to migrate")
-def pl1(t: T):
-    d = t.repo()
-    t.write(d, {"plan.md": OLD_PLAN})
-    code, out = kit("pl", "check", "plan.md", cwd=d)
-    check(code == 2 and "old format" in out, f"exit {code}: {out[:300]}")
-
-
-@scenario("PL2", "plan check: new-format step needs Contract, Tests and Out of scope (Mode is not required)")
+@scenario("PL2", "plan step N prints that step only, with the task's constraints")
 def pl2(t: T):
-    d = t.repo()
-    bare = "# Plan: demo\nDone when: x exits 0\n\n### Step 1: Add a\n- Files: a.py (new)\n"
-    t.write(d, {"plan.md": bare})
-    code, out = kit("pl", "check", "plan.md", cwd=d)
-    check(code == 1, f"exit {code}: {out[:300]}")
-    for field in ("Contract", "Tests", "Out of scope"):
-        check(f"missing '{field}:'" in out, f"{field} not reported: {out[:300]}")
-    check("missing 'Mode:'" not in out, f"Mode must not be required: {out[:300]}")
-
-
-@scenario("PL3", "plan check: a Mode line only WARNs 'Mode is ignored'; 'no tests' WARNs")
-def pl_check_mode_warns(t: T):
-    d = t.repo()
-    t.write(d, {"plan.md": plan_with("").replace("Decisions: \n", "")})
-    code, out = kit("pl", "check", "plan.md", cwd=d)
-    check(code == 0 and "Mode" not in out, f"a plan without Mode is clean: exit {code}: {out[:300]}")
-    for mode in ("solo", "duo"):  # any value: nothing reads it
-        t.write(d, {"plan.md": plan_with("").replace("Decisions: \n", "").replace("- Files:", f"- Mode: {mode}\n- Files:")})
-        code, out = kit("pl", "check", "plan.md", cwd=d)
-        check(code == 2 and "Mode is ignored" in out and "BLOCK" not in out, f"Mode: {mode}: exit {code}: {out[:300]}")
-    t.write(d, {"plan.md": plan_with("").replace("Decisions: \n", "").replace("Tests: test_a", "Tests: none")})
-    code, out = kit("pl", "check", "plan.md", cwd=d)
-    check(code == 2 and "no tests" in out, f"exit {code}: {out[:300]}")
-
-
-@scenario("PL4", "plan step N prints the new fields; template output is the new format")
-def pl4(t: T):
     d = t.repo()
     t.write(d, {"plan.md": plan_with("").replace("Decisions: \n", "")})
     code, out = kit("pl", "step", "1", "plan.md", cwd=d)
-    check(code == 0 and "Tests: test_a" in out and "Out of scope: none" in out, f"exit {code}: {out[:300]}")
-    code, out = kit("pl", "template", cwd=d)
-    check(code == 0 and "### Step 1:" in out and "- Contract:" in out, f"template: {out[:300]}")
+    check(code == 0 and "Tests: test_a" in out and "Constraints: none" in out, f"exit {code}: {out[:300]}")
 
 
 # ================================================================ guards (install --guards, scripts/*.sh)
@@ -528,15 +490,18 @@ def g1(t: T):
     d = t.repo("g1")
     code, out = kit("install", str(d), "--guards", cwd=t.base)
     check(code == 0, f"exit {code}: {out[-400:]}")
-    for n in ("lib.sh", "py.sh", "guard-git.sh", "guard-fs.sh", "guard.py", "verify.sh", "plan-step.sh", "ruff-fix.sh", "pre-push"):
+    for n in ("lib.sh", "py.sh", "guard-git.sh", "guard-fs.sh", "guard.py", "verify.sh", "verify.py", "plan.py", "plan-hook.sh", "ruff-fix.sh", "pre-push"):
         f = d / ".agentkit/scripts" / n
         check(f.is_file() and b"\r" not in f.read_bytes(), f"{n} missing or has CR")
     hooks = settings_of(d)["hooks"]
     check(set(hooks) == {"PreToolUse", "PostToolUse", "Stop"}, f"events: {sorted(hooks)}")
-    check(hooks["PreToolUse"][0]["matcher"] == "Bash" and "guard-git.sh" in hooks["PreToolUse"][0]["hooks"][0]["command"], "PreToolUse")
+    check(hooks["PreToolUse"][0]["matcher"] == "Bash|PowerShell" and "guard-git.sh" in hooks["PreToolUse"][0]["hooks"][0]["command"], "PreToolUse")
     check(hooks["PreToolUse"][1]["matcher"] == "Edit|Write|MultiEdit|NotebookEdit" and "guard-fs.sh" in hooks["PreToolUse"][1]["hooks"][0]["command"],
           f"PreToolUse guard-fs: {hooks['PreToolUse']}")
     check(hooks["PostToolUse"][0]["matcher"] == "Edit|Write" and "ruff-fix.sh" in hooks["PostToolUse"][0]["hooks"][0]["command"], "PostToolUse")
+    plan_hooks = [(ev, g["hooks"][0]["command"].rsplit(" ", 1)[-1]) for ev in ("PreToolUse", "PostToolUse") for g in hooks[ev]
+                  if g.get("matcher") == "ExitPlanMode" and "plan-hook.sh" in g["hooks"][0]["command"]]
+    check(plan_hooks == [("PreToolUse", "check"), ("PostToolUse", "save")], f"plan hooks: {plan_hooks}")
     check(hooks["Stop"][0]["hooks"][0]["command"].endswith("verify.sh\" --hook"), "Stop")
     check(not (d / ".claude/settings.json").exists(), "team file written without --team")
     excl = (d / ".git/info/exclude").read_text(encoding="utf-8")
@@ -633,11 +598,22 @@ def g7(t: T):
     check(code == 0 and (d / ".claude/settings.local.json").read_text(encoding="utf-8") == after_first, "a second run changed the settings")
     s = settings_of(d)
     cmds = [h["command"] for g in s["hooks"]["PreToolUse"] for h in g["hooks"]]
-    check(len(cmds) == 2 and sum("guard-git.sh" in c for c in cmds) == 1 and sum("guard-fs.sh" in c for c in cmds) == 1, f"PreToolUse: {cmds}")
-    check(len(s["hooks"]["PostToolUse"]) == 1 and len(s["hooks"]["Stop"]) == 1, "an old hook was duplicated")
+    check(len(cmds) == 3 and sum("guard-git.sh" in c for c in cmds) == 1 and sum("guard-fs.sh" in c for c in cmds) == 1, f"PreToolUse: {cmds}")
+    check(s["hooks"]["PreToolUse"][0]["matcher"] == "Bash|PowerShell", f"the old matcher was not widened: {s['hooks']['PreToolUse'][0]}")
+    post = [h["command"] for g in s["hooks"]["PostToolUse"] for h in g["hooks"]]
+    check(sum("ruff-fix.sh" in c for c in post) == 1 and sum("plan-hook.sh" in c for c in post) == 1 and len(post) == 2, f"PostToolUse: {post}")
+    check(len(s["hooks"]["Stop"]) == 1, "an old hook was duplicated")
     deny = s["permissions"]["deny"]
     check(deny[0] == "Bash(curl *)" and "Read(~/.ssh/**)" in deny and len(deny) == len(set(deny)), f"deny: {deny}")
     check(deny.index("Read(!**/.env.example)") > deny.index("Read(**/.env.*)"), "a ! carve-out must come after the rules it carves from")
+    c = t.repo("g7c")  # the user put a hook of their own next to the kit's: that group is left alone
+    mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": cmd("guard-git.sh")}, {"type": "command", "command": "mine.sh"}]}
+    t.write(c, {".claude/settings.local.json": json.dumps({"hooks": {"PreToolUse": [mine]}})})
+    for _ in range(2):
+        kit("install", str(c), "--guards", cwd=t.base)
+    pre = settings_of(c)["hooks"]["PreToolUse"]
+    got = [g["matcher"] for g in pre if "guard-git.sh" in g["hooks"][0]["command"]]
+    check(pre[0] == mine and got == ["Bash", "PowerShell"], f"a mixed group: {pre}")
     e = t.repo("g7b")
     t.write(e, {".agentkit.json": json.dumps({"fs": {"deny_read": ["**/secret.txt", "C:/vault/**", "/srv/keys/**"], "allow_read": ["~/x", "**/secret.txt.sample"]}})})
     code, out = kit("install", str(e), "--guards", cwd=t.base)
@@ -711,63 +687,31 @@ def g5(t: T):
     check(code == 0, f"--no-ff merge should push: exit {code}: {out[-400:]}")
 
 
-# ================================================================ B4 dbg
-@scenario("DB1", "dbg open/hypo/close round trip; list shows the closed bug with its cause")
-def b4a(t: T):
-    d = t.repo()
-    sha = git(d, "rev-parse", "HEAD").strip()
-    code, out = kit("dbg", "open", "--layer", "code", "--symptom", "KeyError answer parsing model output",
-                    "--repro", "python app.py", cwd=d)
-    check(code == 0, f"open: exit {code}: {out[:200]}")
-    bid = new_id(out, "B")
-    code, out = kit("dbg", "hypo", bid, "dict is missing the key", "--result", "rejected", cwd=d)
-    check(code == 0, f"hypo: exit {code}: {out[:200]}")
-    code, out = kit("dbg", "close", bid, "--cause", f"loader skipped {VI}", "--fix", sha, cwd=d, force_cp1252=True)
-    check(code == 0, f"close: exit {code}: {out[:200]}")
-    code, out = kit("dbg", "list", cwd=d, force_cp1252=True)
-    check(code == 0 and bid in out and "closed" in out and f"loader skipped {VI}" in out, f"list: {out[:300]}")
-    code, out = kit("dbg", "list", "--open", cwd=d)
-    check("no bugs open" in out, f"list --open: {out[:200]}")
+@scenario("G8", "plan mode end to end: the installed hook sends a bad plan back, saves the accepted one, pl apply loads it")
+def g8(t: T):
+    bash = bash_exe()
+    d = guards_repo(t, "g8", files={"a.py": "x = 1\n"})
+    t.commit(d, "chore: install guards")
+    good = "# Plan: demo\nDone when: x\n\n### Step 1: edit a\n- Files: a.py\n- Contract: a stays\n- Tests: test_a\n- Out of scope: b.py\n"
 
-
-@scenario("DB2", "dbg close without --cause BLOCKs")
-def b4b(t: T):
-    d = t.repo()
-    bid = new_id(kit("dbg", "open", "--layer", "data", "--symptom", "row count drops after join", cwd=d)[1], "B")
-    code, out = kit("dbg", "close", bid, cwd=d)
-    check(code == 1 and "--cause" in out, f"exit {code}: {out[:200]}")
-    code, out = kit("dbg", "list", "--open", cwd=d)
-    check(bid in out, "bug must stay open")
-
-
-@scenario("DB3", "a second open with a similar symptom WARNs and names the earlier bug")
-def b4c(t: T):
-    d = t.repo()
-    first = new_id(kit("dbg", "open", "--layer", "llm", "--symptom", "KeyError answer when parsing model output json",
-                       cwd=d)[1], "B")
-    code, out = kit("dbg", "open", "--layer", "llm", "--symptom", "KeyError answer parsing model output", cwd=d)
-    check(code == 2 and first in out and new_id(out, "B") != first, f"exit {code}: {out[:300]}")
-    code, out = kit("dbg", "open", "--layer", "data", "--symptom", "unrelated disk quota exceeded", cwd=d)
-    check(code == 0, f"unrelated bug should not warn: exit {code}: {out[:200]}")
-
-
-@scenario("DB4", "dbg llm-case appends a valid case; bad vars BLOCK")
-def b4d(t: T):
-    spec = {"name": "qa", "target": "generic", "goal": "Answer the question from the documents.",
-            "inputs": [{"name": "question", "description": "user question"}],
-            "instructions": ["Answer only from the documents."],
-            "output": {"format": "text", "description": "A short answer."}, "cases": []}
-    d = t.repo(files={"prompts/qa.spec.json": json.dumps(spec, indent=2) + "\n"})
-    bid = new_id(kit("dbg", "open", "--layer", "llm", "--symptom", "model invents a price", cwd=d)[1], "B")
-    code, out = kit("dbg", "llm-case", bid, "--spec", "prompts/qa.spec.json", "--vars", '{"nope": "x"}',
-                    "--check", '{"type":"not_contains","value":"$"}', cwd=d)
-    check(code == 1, f"mismatched vars should BLOCK: exit {code}: {out[:200]}")
-    code, out = kit("dbg", "llm-case", bid, "--spec", "prompts/qa.spec.json",
-                    "--vars", '{"question": "How much is it?"}', "--check", '{"type":"not_contains","value":"$"}', cwd=d)
-    check(code == 0, f"llm-case: exit {code}: {out[:200]}")
-    got = json.loads((d / "prompts/qa.spec.json").read_text(encoding="utf-8"))
-    check(got["cases"] == [{"vars": {"question": "How much is it?"},
-                            "checks": [{"type": "not_contains", "value": "$"}], "source": bid}], f"cases: {got['cases']}")
+    def hook(event: str, mode: str, plan: str) -> tuple[int, str]:
+        data = {"hook_event_name": event, "tool_name": "ExitPlanMode", "cwd": str(d), "tool_input": {"plan": plan}, "tool_response": {"plan": plan}}
+        cmd = next(h["command"] for g in settings_of(d)["hooks"][event] for h in g["hooks"] if h["command"].endswith("plan-hook.sh\" " + mode))
+        p = subprocess.run([bash, "-c", cmd], cwd=d, input=json.dumps(data), capture_output=True, encoding="utf-8", errors="replace",
+                           env=child_env({"CLAUDE_PROJECT_DIR": d.as_posix()}), timeout=60)
+        return p.returncode, p.stdout + p.stderr
+    code, out = hook("PreToolUse", "check", good.replace("Files: a.py", "Files: nope.py"))
+    check(code == 2 and "'nope.py' does not exist" in out, f"bad plan: exit {code}: {out[:300]}")
+    code, out = hook("PreToolUse", "check", good)
+    check(code == 0 and not out, f"good plan: exit {code}: {out[:300]}")
+    code, out = hook("PostToolUse", "save", good)
+    check(code == 0 and "pl apply" in out, f"save: exit {code}: {out[:300]}")
+    git(d, "switch", "-q", "-c", "feat/x")
+    code, out = run([sys.executable, d / ".agentkit/scripts/plan.py", "apply"], d)
+    check(code == 0 and (d / "notes/tasks/feat--x.plan.md").is_file(), f"apply: exit {code}: {out[:300]}")
+    t.write(d, {"b.py": "y = 1\n"})
+    code, out = run([bash, ".agentkit/scripts/verify.sh", "--stages", "scope"], d)
+    check(code == 1 and "Out-of-plan file: b.py" in out, f"scope: exit {code}: {out[:300]}")
 
 
 # ================================================================ ID branch-safe ids for append-only logs
@@ -776,7 +720,7 @@ def legacy(path: Path, new: str, old: str) -> None:
     path.write_bytes(path.read_text(encoding="utf-8").replace(new, old).encode("utf-8"))
 
 
-@scenario("ID1", "old sequential ids (D-001, E-0001, B-001) stay valid: show, supersedes, plan Decisions, compare, close")
+@scenario("ID1", "old sequential decision ids (D-001) stay valid: show, supersedes, plan Decisions")
 def id1(t: T):
     d = t.repo()
     kit("nt", "init", cwd=d)
@@ -790,10 +734,6 @@ def id1(t: T):
     t.write(d, {"plan.md": plan_with("D-001")})
     code, out = kit("pl", "check", "plan.md", cwd=d)
     check(code == 2 and repl in out, f"plan cites superseded D-001: exit {code}: {out[:300]}")
-    legacy(d / "notes/debug.jsonl", new_id(kit("dbg", "open", "--layer", "code", "--symptom", "boom", cwd=d)[1], "B"),
-           "B-001")
-    code, out = kit("dbg", "close", "B-001", "--cause", "typo", cwd=d)
-    check(code == 0, f"close old id: exit {code}: {out[:200]}")
 
 
 def two_branches(t: T, add) -> tuple[Path, str, str, str]:
@@ -865,20 +805,16 @@ def b5b(t: T):
     check((bad / ".claude/settings.json").read_text(encoding="utf-8") == "{ not json\n", "invalid file was modified")
 
 
-@scenario("B1", "install removes legacy starting-tasks and rewrites the old /task command")
+@scenario("B1", "install removes the legacy starting-tasks skill")
 def b1(t: T):
     d = t.repo(files={
         ".agentkit/skills/starting-tasks/SKILL.md": "---\nname: starting-tasks\n---\n",
         ".claude/skills/starting-tasks/SKILL.md": "---\nname: starting-tasks\n---\n",
-        ".claude/commands/task.md": "Use the starting-tasks skill for this request:\n\n$ARGUMENTS\n",
     })
     code, out = kit("install", str(d), cwd=t.base)
     check(code == 0, f"install exit {code}: {out[-300:]}")
     check(not (d / ".agentkit/skills/starting-tasks").exists() and not (d / ".claude/skills/starting-tasks").exists(),
           f"legacy dirs remain: {out[-300:]}")
-    task = (d / ".claude/commands/task.md").read_text(encoding="utf-8")
-    check("writing-plans" in task and "starting-tasks" not in task, f"task.md: {task[:200]}")
-    check((d / ".agentkit/skills/writing-plans/SKILL.md").is_file(), "writing-plans missing")
     code, out = kit("install", str(d), cwd=t.base)
     check(code == 0 and "remove" not in out, f"second install should be quiet: {out[-200:]}")
 
@@ -1117,14 +1053,14 @@ def skills_in(d: Path) -> set:
 
 def listed_in_agents(d: Path) -> set:
     import re
-    return set(re.findall(r"([a-z-]+)/scripts/", (d / "AGENTS.md").read_text(encoding="utf-8")))
+    return set(re.findall(r"`\w+` ((?:skills/[a-z-]+/)?scripts/\w+\.py)", (d / "AGENTS.md").read_text(encoding="utf-8")))
 
 
-ALL_NOW = {"writing-plans", "keeping-notes", "verifying-changes", "economizing-context",
-           "debugging-systematically"}
+ALL_NOW = {"keeping-notes", "debugging-systematically"}
+SHORT_PATHS = {"skills/keeping-notes/scripts/notes.py", "scripts/plan.py", "scripts/verify.py", "scripts/run.py", "scripts/repomap.py"}
 
 
-@scenario("B4", "default install = every skill of the kit; AGENTS.md lists exactly the ones that have scripts")
+@scenario("B4", "default install = every skill and the core scripts; every short name in AGENTS.md is a file that runs")
 def b4(t: T):
     d = t.repo("core")
     code, out = kit("install", str(d), cwd=t.base)
@@ -1133,10 +1069,17 @@ def b4(t: T):
     claude_skills = {p.name for p in (d / ".claude" / "skills").iterdir()}
     check(claude_skills == ALL_NOW, f".claude/skills: {sorted(claude_skills)}")
     text = (d / "AGENTS.md").read_text(encoding="utf-8")
-    check(listed_in_agents(d) == ALL_NOW, f"AGENTS.md lists {sorted(listed_in_agents(d))}")
+    check(listed_in_agents(d) == SHORT_PATHS, f"AGENTS.md lists {sorted(listed_in_agents(d))}")
+    for path in SHORT_PATHS:
+        code, out = run([sys.executable, d / ".agentkit" / path, "--help"], d)
+        check(code == 0, f"{path} --help: exit {code}: {out[:200]}")
     check("<!--if" not in text and "`ex run" not in text, "conditional or removed-skill line leaked into AGENTS.md")
+    ignore = (d / ".gitignore").read_text(encoding="utf-8")
+    for made in (".agentkit/coverage.xml", ".coverage", ".agentkit/scripts/__pycache__/x.pyc"):
+        check(git(d, "check-ignore", made).strip() == made, f"a run of vf leaves {made} for git to see: {ignore!r}")
     code, out = kit("install", str(d), cwd=t.base)
     check(code == 0 and skills_in(d) == ALL_NOW, f"re-run changed the set: {sorted(skills_in(d))}")
+    check((d / ".gitignore").read_text(encoding="utf-8") == ignore, "re-run changed .gitignore")
 
 
 @scenario("B5", "--with was removed in 0.5.0: any value exits 1, names the CHANGELOG and writes nothing")
@@ -1148,7 +1091,7 @@ def with_flag_removed_exits_1(t: T):
         check(not (f / ".agentkit").exists(), "--with must not install anything")
 
 
-# ================================================================ MG migration from a 0.4.0 install
+# ================================================================ MG migration from older installs
 def old_kit(t: T, tag: str = "v0.4.0") -> Path:
     """The kit as released at `tag`, read from git (CI checks out with fetch-depth 0 so the tag exists)."""
     import io
@@ -1185,13 +1128,14 @@ USER_DATA = {"experiments/runs.jsonl": '{"id": "E-1", "name": "dense"}\n',
              "prompts/qa.spec.json": '{"name": "qa"}\n'}
 
 
-@scenario("MG1", "0.4.0 -> 0.5.0: unmodified removed skills are deleted, debugging stays installed, user data untouched")
+@scenario("MG1", "0.4.0 -> now: unmodified removed skills are deleted, debugging stays installed, user data untouched")
 def migrate_040_removes_unmodified(t: T):
     d = repo_040(t, files=USER_DATA, hooks=False)
     before = {p: (d / p).read_bytes() for p in USER_DATA}
     code, out = kit("install", str(d), cwd=t.base)
     check(code == 0, f"upgrade exit {code}: {out[-400:]}")
-    for gone in ("crafting-prompts", "tracking-experiments", "managing-git", "grilling-designs"):
+    for gone in ("crafting-prompts", "tracking-experiments", "managing-git", "grilling-designs",
+                 "writing-plans", "verifying-changes", "economizing-context"):
         shim = gone == "managing-git"  # a 0.4.0 git hook still points into it: only the loud shim stays
         check(not (d / ".agentkit/skills" / gone / "SKILL.md").exists(), f"{gone} still in .agentkit/skills")
         check((d / ".agentkit/skills" / gone).exists() == shim, f"{gone}: dir presence should be {shim}")
@@ -1201,11 +1145,12 @@ def migrate_040_removes_unmodified(t: T):
               f"no remove line for {gone}: {out[-400:]}")
     check((d / ".agentkit/skills/debugging-systematically/SKILL.md").is_file(), "debugging not installed")
     check(not (d / ".claude/commands/grill.md").exists(), "the unmodified /grill command should be removed")
+    check(not (d / ".claude/commands/task.md").exists(), "the unmodified /task command should be removed")
     for p, data in before.items():
         check((d / p).read_bytes() == data, f"user data changed: {p}")
 
 
-@scenario("MG2", "0.4.0 -> 0.5.0: a modified removed skill is kept with a WARN, the unmodified one still goes")
+@scenario("MG2", "0.4.0 -> now: a modified removed skill is kept with a WARN, the unmodified one still goes")
 def migrate_040_keeps_modified(t: T):
     d = repo_040(t, hooks=False)
     md = d / ".agentkit/skills/tracking-experiments/SKILL.md"
@@ -1216,7 +1161,7 @@ def migrate_040_keeps_modified(t: T):
     check(not (d / ".agentkit/skills/crafting-prompts").exists(), "unmodified sibling should be removed")
 
 
-@scenario("MG3", "0.4.0 -> 0.5.0: a removed skill the project's own rules still call is kept with a WARN")
+@scenario("MG3", "0.4.0 -> now: a removed skill the project's own rules still call is kept with a WARN")
 def migrate_040_keeps_in_use(t: T):
     d = repo_040(t, hooks=False)
     agents = d / "AGENTS.md"
@@ -1269,6 +1214,95 @@ def migrate_installs_debugging_and_knowledge(t: T):
     know.write_text(know.read_text(encoding="utf-8") + "- fact; way (verified 2026-01-01: x)\n", encoding="utf-8")
     code, out = kit("install", str(d), cwd=t.base)
     check("fact; way" in know.read_text(encoding="utf-8"), "an existing knowledge.md was overwritten")
+
+
+@scenario("MG7", "0.5.0 -> 0.6.0 with guards: three skills, /task, dbg.py and plan-step.sh go; notes, plan and journal stay; the task goes on")
+def migrate_050(t: T):
+    need_jq()
+    journal = '{"event": "open", "id": "B-1a2b", "symptom": "boom"}\n'
+    d = t.repo("mig5", files={"notes/debug.jsonl": journal, "a.py": "x = 1\n"})
+    code, out = run([sys.executable, old_kit(t, "v0.5.0") / "tools" / "install.py", d, "--guards"], t.base)
+    check(code == 0, f"0.5.0 install exit {code}: {out[-300:]}")
+    check((d / ".agentkit/skills/debugging-systematically/scripts/dbg.py").is_file() and (d / ".agentkit/scripts/plan-step.sh").is_file(),
+          "the fixture is not a 0.5.0 install")
+    git(d, "switch", "-q", "-c", "feat/x")
+    t.write(d, {"notes/tasks/feat--x.plan.md": "# Plan: demo\nDone when: x\n\n### Step 1: edit a\n- Files: a.py\n- Contract: a stays\n"
+                                               "- Tests: test_a\n- Out of scope: b.py\n"})
+    code, out = run([sys.executable, d / ".agentkit/skills/writing-plans/scripts/plan.py", "apply"], d)
+    check(code == 0, f"0.5.0 pl apply: {out[-300:]}")
+    code, out = kit("install", str(d), "--guards", cwd=t.base)
+    check(code == 0, f"upgrade exit {code}: {out[-500:]}")
+    check("CLAUDE.md still mentions /task" in out, f"no NOTE about the removed /task in CLAUDE.md: {out[-500:]}")
+    check(skills_in(d) == ALL_NOW and {p.name for p in (d / ".claude/skills").iterdir()} == ALL_NOW, f"skills: {sorted(skills_in(d))}")
+    for gone in (".agentkit/skills/debugging-systematically/scripts", ".agentkit/scripts/plan-step.sh", ".claude/commands/task.md"):
+        check(not (d / gone).exists(), f"{gone} is still there")
+    check((d / "notes/debug.jsonl").read_text(encoding="utf-8") == journal, "the bug journal was touched")
+    code, out = run([sys.executable, d / ".agentkit/scripts/plan.py", "step", "1"], d)
+    check(code == 0 and "edit a" in out, f"the running task's plan: exit {code}: {out[:300]}")
+    t.write(d, {"b.py": "y = 1\n"})
+    code, out = run([bash_exe(), ".agentkit/scripts/verify.sh", "--stages", "scope"], d)
+    check(code == 1 and "Out-of-plan file: b.py" in out, f"scope after the upgrade: exit {code}: {out[:300]}")
+
+
+@scenario("MG8", "0.5.0 -> 0.6.0: an edited planning skill and /task are kept, and rules that call dbg get a WARN")
+def migrate_050_keeps_edits(t: T):
+    d = t.repo("mig5b")
+    code, out = run([sys.executable, old_kit(t, "v0.5.0") / "tools" / "install.py", d], t.base)
+    check(code == 0, f"0.5.0 install exit {code}: {out[-300:]}")
+    edited = (d / ".agentkit/skills/writing-plans/SKILL.md", d / ".claude/commands/task.md")
+    for f in edited:
+        f.write_text(f.read_text(encoding="utf-8") + "\nteam tweak\n", encoding="utf-8")
+    agents = d / "AGENTS.md"
+    agents.write_text(agents.read_text(encoding="utf-8").rstrip("\n") + "\n\n- Bugs: `dbg open` first; `pl check` and `vf` always.\n", encoding="utf-8")
+    code, out = kit("install", str(d), cwd=t.base)
+    check(code == 2 and out.count("WARN keep") == 2 and "still call dbg" in out, f"exit {code}: {out[-600:]}")
+    check(all("team tweak" in f.read_text(encoding="utf-8") for f in edited), "an edited file was changed or removed")
+    check(not (d / ".agentkit/skills/verifying-changes").exists(), "an unmodified sibling should go; short names in the rules still work")
+
+
+def real_copy(d: Path, name: str) -> Path:
+    """.claude/skills/<name> as a plain directory: what an install leaves on Windows without developer mode."""
+    import shutil
+    src, link = d / ".agentkit/skills" / name, d / ".claude/skills" / name
+    link.unlink() if link.is_symlink() else shutil.rmtree(link)
+    shutil.copytree(src, link)
+    return link
+
+
+@scenario("MG9", "an upgrade refreshes the copies in .claude/skills, also stale ones; an edited copy is kept with a WARN")
+def upgrade_refreshes_skill_copies(t: T):
+    def same(link: Path, name: str) -> bool:
+        md = lambda p: (p / "SKILL.md").read_text(encoding="utf-8")  # noqa: E731
+        return md(link) == md(KIT / "skills" / name)
+    d = t.repo("copies")
+    code, out = run([sys.executable, old_kit(t, "v0.5.0") / "tools" / "install.py", d], t.base)
+    check(code == 0, f"0.5.0 install exit {code}: {out[-300:]}")
+    notes, debug = real_copy(d, "keeping-notes"), real_copy(d, "debugging-systematically")
+    check(not same(notes, "keeping-notes"), "the fixture is not an older keeping-notes")
+    # an earlier installer left the copy behind: canon is new, the copy still 0.5.0
+    md = d / ".agentkit/skills/debugging-systematically/SKILL.md"
+    md.write_text((KIT / "skills/debugging-systematically/SKILL.md").read_text(encoding="utf-8"), encoding="utf-8")
+    code, out = kit("install", str(d), cwd=t.base)
+    check(code == 0, f"upgrade exit {code}: {out[-400:]}")
+    check(same(notes, "keeping-notes"), "Claude Code still loads the old keeping-notes")
+    check(same(debug, "debugging-systematically"), "a copy left stale by an earlier install was not refreshed")
+    edited = real_copy(d, "keeping-notes") / "SKILL.md"
+    edited.write_text(edited.read_text(encoding="utf-8") + "\nteam tweak\n", encoding="utf-8")
+    code, out = kit("install", str(d), cwd=t.base)
+    check(code == 2 and "WARN keep" in out and "--force" in out, f"edited copy: exit {code}: {out[-400:]}")
+    check("team tweak" in edited.read_text(encoding="utf-8"), "an edited copy was overwritten")
+    code, out = kit("install", str(d), "--force", cwd=t.base)
+    check(code == 0 and same(notes, "keeping-notes"), f"--force: exit {code}: {out[-300:]}")
+
+
+@scenario("MG10", "a removed skill installed from a commit between two releases is still known as unmodified")
+def migrate_between_releases(t: T):
+    d = t.repo("between")
+    code, out = run([sys.executable, old_kit(t, "2a54c6b") / "tools" / "install.py", d], t.base)
+    check(code == 0 and (d / ".agentkit/skills/writing-plans/SKILL.md").is_file(), f"fixture: exit {code}: {out[-300:]}")
+    code, out = kit("install", str(d), cwd=t.base)
+    check(code == 0 and "WARN keep" not in out, f"upgrade exit {code}: {out[-500:]}")
+    check(skills_in(d) == ALL_NOW, f"skills: {sorted(skills_in(d))}")
 
 
 @scenario("MG6", "a second upgrade run changes nothing")
@@ -1326,6 +1360,44 @@ def brief_warns_knowledge_over_20(t: T):
     check("WARN" not in out, f"the limit is configurable: {out[-300:]}")
 
 
+@scenario("NT1", "nt brief / tasks / sync read task notes only, not the plans next to them")
+def notes_skip_plan_files(t: T):
+    d = t.repo("nt1")
+    kit("nt", "init", cwd=d)
+    git(d, "switch", "-q", "-c", "feat/x")
+    kit("nt", "task", "--goal", "add x", "--plan", "one", cwd=d)
+    t.write(d, {"notes/tasks/feat--x.plan.md": "# Plan: add x\n", "x.py": "x = 1\n"})
+    t.commit(d)
+    git(d, "switch", "-q", "main")
+    code, out = kit("nt", "brief", cwd=d)
+    check(code == 0 and out.count(" · active · ") == 1, f"brief lists the plan as a task: {out}")
+    git(d, "merge", "-q", "--no-ff", "-m", "merge", "feat/x")
+    code, out = kit("nt", "sync", cwd=d)
+    check(code == 0 and "OK: 1 note(s) closed" in out, f"sync: exit {code}: {out}")
+    check(not (d / "notes/tasks/.md").exists(), "sync wrote a note without a branch")
+    t.write(d, {"notes/tasks/.md": "# Task: \n- branch: \n- status: active\n"})  # left behind by an older sync
+    code, out = kit("nt", "tasks", "--all", cwd=d)
+    check(out.count("feat/x") == 1 and "active" not in out, f"tasks: {out}")
+
+
+@scenario("NT2", "nt sync keeps the note of a branch that has no commits yet")
+def notes_sync_keeps_a_new_branch(t: T):
+    d = t.repo("nt2")
+    kit("nt", "init", cwd=d)
+    t.commit(d)
+    git(d, "switch", "-q", "-c", "feat/new")
+    kit("nt", "task", "--goal", "new", "--plan", "one", cwd=d)
+    code, out = kit("nt", "sync", cwd=d)
+    check(code == 0 and "OK: 0 note(s) closed" in out, f"a branch without commits was closed as merged: {out}")
+    t.write(d, {"x.py": "x = 1\n"})
+    t.commit(d)
+    git(d, "switch", "-q", "main")
+    git(d, "merge", "-q", "--ff-only", "feat/new")
+    kit("nt", "task", "--branch", "feat/new", "--check", "1", cwd=d)
+    code, out = kit("nt", "sync", cwd=d)
+    check(code == 0 and "OK: 1 note(s) closed" in out, f"a fast-forwarded branch with every step done: {out}")
+
+
 @scenario("KN3", "the real repo's seed knowledge.md follows the line format and the installer's header has no fact lines")
 def knowledge_seed_format(t: T):
     line = re.compile(r"^- .+; .+ \(verified \d{4}-\d{2}-\d{2}: .+\)$")
@@ -1333,94 +1405,6 @@ def knowledge_seed_format(t: T):
     check(len(facts) == 5, f"seed facts: {len(facts)}")
     bad = [l[:80] for l in facts if not line.match(l)]
     check(not bad, f"lines off the format: {bad}")
-
-
-# ================================================================ PF plan.py field vs the 0.4.0 plan-step.sh
-PARITY_PLAN = """# Plan: parity
-Constraints: none
-Done when: x
-
-### Step 1: First step
-- Mode: solo
-- Files: src/a.py, `src/b.py` (new), src/a.py
-  tests/t.py (NEW)
-- Contract: parse(s) -> int
-  invariant: positive
-- Tests: test_a, test_b
-- Out of scope: none
-- Verify: pytest -q
-
-### Step 2: Second: with a colon
-- Files: c.py (mới)
-- Contract: one
-- Contract: two replaces one
-  and continues
-- Tests: t
-- Out of scope: x
-
-## Notes
-Files: ignored.py
-
-### Step 3: Third
-- Files:
-- Tests: only
-
-  second line
-
-### Step 4: Tiếng Việt
-- Files: d.py, e.py (new)
-- Contract: tạo d.py
-- Tests: test_d
-- Out of scope: web
-
-## 5. Old style
-Files: old.py
-Do: change it
-Verify: t
-Done: ok
-"""
-PARITY_NOTE = ("# Task: parity\n- branch: main\n\n## Plan\n- [x] 1. First\n- [ ] 2. Second\n- [ ] 3. Third\n"
-               "- [ ] 4. VN\n- [ ] 5. Old\n\n## Log\n- [ ] 9. not a plan item\n")
-
-
-def capture(cmd: list, cwd: Path) -> tuple[int, str, str]:
-    p = subprocess.run([str(c) for c in cmd], cwd=cwd, capture_output=True, encoding="utf-8", errors="replace",
-                       env=child_env(), timeout=300, stdin=subprocess.DEVNULL)
-    return p.returncode, p.stdout, p.stderr
-
-
-@scenario("PF1", "plan.py field behind plan-step.sh gives the 0.4.0 awk's stdout, stderr and exit code, case by case")
-def plan_field_parity(t: T):
-    need_jq()  # the 0.4.0 script reads its config with jq
-    bash = bash_exe()  # Git bash on Windows: System32 bash is the WSL launcher and would make both sides print its error
-    old = old_kit(t) / "scripts" / "plan-step.sh"
-    new = KIT / "scripts" / "plan-step.sh"
-    d = t.repo("pf", files={"notes/tasks/main.plan.md": PARITY_PLAN, "notes/tasks/main.md": PARITY_NOTE})
-    t.write(d, {"crlf.plan.md": PARITY_PLAN.replace("\n", "\r\n")})
-    check(capture([bash, old, "title", "--step", "1", "--plan", "notes/tasks/main.plan.md"], d) == (0, "First step" + chr(10), ""),
-          "the 0.4.0 script does not run here, so a comparison would prove nothing")
-    fields = ("title", "mode", "files", "contract", "tests", "out-of-scope", "verify", "do", "done", "colour")
-    arg_sets = ([], ["--cumulative"], ["--step", "2"], ["--step", "2", "--cumulative"], ["--step", "4", "--cumulative"],
-                ["--step", "9"], ["--step", "x"], ["--step", "5"],
-                ["--plan", "crlf.plan.md", "--step", "2"], ["--plan", "missing.md", "--step", "1"],
-                ["--note", "missing-note.md"], ["--step"], ["--bogus"])
-    n = 0
-    for fld in fields:
-        for args in arg_sets:
-            want, got = capture([bash, old, fld, *args], d), capture([bash, new, fld, *args], d)
-            check(want == got, f"plan-step.sh {fld} {' '.join(args)}\n  0.4.0: {want!r}\n  now:   {got!r}")
-            n += 1
-    for args in ([], ["files", "--note", "notes/tasks/main.md"]):
-        want, got = capture([bash, old, *args], d), capture([bash, new, *args], d)
-        check(want == got, f"plan-step.sh {' '.join(args)}\n  0.4.0: {want!r}\n  now:   {got!r}")
-    git(d, "switch", "-q", "--detach")  # detached HEAD without --plan/--note
-    want, got = capture([bash, old, "files"], d), capture([bash, new, "files"], d)
-    check(want == got and want[0] == 1, f"detached HEAD\n  0.4.0: {want!r}\n  now:   {got!r}")
-    check(n == len(fields) * len(arg_sets), "case count")
-    # `--step 0 --cumulative` depended on the platform's seq in 0.4.0 (GNU: empty output, BSD: error); now always the error
-    code, out, err = capture([bash, new, "title", "--step", "0", "--cumulative", "--plan", "notes/tasks/main.plan.md",
-                          "--note", "notes/tasks/main.md"], d)
-    check(code == 1 and out == "" and "step 0 not found in the plan" in err, f"step 0 cumulative: {code} {out!r} {err!r}")
 
 
 # ================================================================ D bench harness (fake claude only)
@@ -1563,20 +1547,28 @@ def v(t: T):
     m = re.search(r"skill descriptions in total: (\d+) tok now(?: · (\d+) tok at v0\.4\.0)?", out)
     check(m is not None, f"no description-token total line: {out[-300:]}")
     check(int(m[1]) == sum(int(x) for x in re.findall(r"desc≈(\d+) tok", out)), "total is not the sum of the skills")
-    check(m[2] is None or int(m[1]) < int(m[2]), f"0.5.0 must cost fewer description tokens than 0.4.0: {m[0]}")
+    check(m[2] is None or int(m[1]) < int(m[2]), f"the kit must cost fewer description tokens than 0.4.0: {m[0]}")
 
 
 # ================================================================ H every script answers --help
 @scenario("H", "every script answers --help with exit 0 under a cp1252 console")
 def h(t: T):
-    scripts = sorted([*SK.glob("*/scripts/*.py"), *(KIT / "tools").glob("*.py"), *(KIT / "tools" / "bench").glob("*.py")])
+    scripts = sorted([*SK.glob("*/scripts/*.py"), *(SCRIPTS[n] for n in ("pl", "vf", "rmap", "run")),
+                      *(KIT / "tools").glob("*.py"), *(KIT / "tools" / "bench").glob("*.py")])
     check(len(scripts) >= 10, f"found only {len(scripts)} scripts")
     bad = []
+
+    def tree() -> dict:  # mtime and size of every tracked file: a rewrite shows up even when the content is the same
+        return {f: (os.stat(KIT / f).st_mtime_ns, os.stat(KIT / f).st_size) for f in git(KIT, "ls-files").splitlines() if f}
+
+    before = tree()
     for py in scripts:
         code, out = run([sys.executable, py, "--help"], t.base, force_cp1252=True)
         if code != 0 or "UnicodeEncodeError" in out:
             bad.append(f"{py.name}: exit {code} {out.strip()[:80]}")
     check(not bad, "; ".join(bad))
+    changed = sorted(f for f, v in tree().items() if before.get(f) != v)
+    check(not changed, f"--help rewrote tracked files of the kit: {changed}; a script writes before it parses its arguments")
 
 
 # ================================================================ runner

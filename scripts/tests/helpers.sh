@@ -17,6 +17,10 @@ trap 'rm -rf "$TMP_ROOT"' EXIT
 # git must not depend on the developer's own config (signing, templates, default branch)
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0
 unset GIT_DIR GIT_WORK_TREE
+# the scratch directory may lie inside a repository (a stray ~/.git): git must not look above it
+GIT_CEILING_DIRECTORIES=$(cd "$TMP_ROOT" && { pwd -W 2>/dev/null || pwd -P; })  # -W: /tmp is a mount in Git Bash
+GIT_CEILING_DIRECTORIES=$(dirname "$(dirname "$GIT_CEILING_DIRECTORIES")")
+export GIT_CEILING_DIRECTORIES
 
 # shellcheck disable=SC2034  # OUT: test_guard_git, test_lib, test_plan_step, test_verify; RC: test_guard_git, test_plan_step, test_pre_push, test_verify; ERR: all five
 run() {
@@ -50,8 +54,12 @@ commit_file() {
 
 write_cfg() { printf '%s\n' "$1" >.agentkit.json; }
 
+# AK_SHARD=<i>/<n>: run only every n-th case, starting with the i-th, so that n processes can share one file
+CASE_NO=0
 case_run() {
   local name=$1 fn=$2 rc
+  CASE_NO=$((CASE_NO + 1))
+  [ -z "${AK_SHARD:-}" ] || [ $((CASE_NO % ${AK_SHARD#*/})) -eq $((${AK_SHARD%/*} % ${AK_SHARD#*/})) ] || return 0
   # The subshell must not sit in an `if`/`&&`/`||` condition: bash ignores `set -e` there, and a failed
   # assertion would then not abort the case.
   ( set -e; mkrepo; "$fn" ) >"$TMP_ROOT/case.out" 2>&1

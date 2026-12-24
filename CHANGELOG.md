@@ -1,11 +1,58 @@
 # Changelog
 
 Notable changes to agent-kit, newest first. Versions follow semver 0.x (`VERSION`); the section before 0.3 predates versioning.
-Links to `README.md#...` point at the section of the README that documents the feature.
+Links point at the section that documents the feature ([README.md](README.md) or [docs/reference.md](docs/reference.md)).
 
-## Unreleased
+## 0.6.0
 
-Version 0.5.0: the kit gets smaller. Two optional skills and the git skill are gone, grilling moves inside `writing-plans`, `debugging-systematically` becomes core, and `notes/knowledge.md` is new. The verify engine is unchanged (next release). Skill descriptions that are always loaded: 888 -> 469 tokens (`validate_skills.py` prints both); `README.md` 857 -> 480 lines.
+Five skills become two. What a script or hook enforces no longer has a skill repeating it; plan mode replaces the planning skill. Always-loaded text (skill descriptions + `AGENTS.md`): about 1450 -> 1420 tokens. The bigger saving is per task: the bodies of `writing-plans` and `verifying-changes` (about 1400 tokens) are no longer loaded.
+
+**Removed**
+- `writing-plans` (skill and `decision-tree.md`) and the `/task` command. The rules for asking and planning are in `AGENTS.md`; plan mode is the interface; `plan.py` moved to `scripts/`.
+- `verifying-changes` and its engine. `vf` is now `scripts/verify.py`, the engine the `Stop` hook and `pre-push` already use.
+- `economizing-context` (skill only). `run.py` and `repomap.py` moved to `scripts/`; the rules were already in `AGENTS.md`.
+- `dbg.py`, the bug journal, and the `debug` config block. The root cause goes in the fix commit's body (`Cause: …`). `notes/debug.jsonl` is left as it is.
+- `plan-step.sh` and `plan.py field` (`verify.py` imports the parser). `pl check` no longer reads the `## 1.` / Do / Done format or `Mode:`, and no longer limits the length of a step.
+
+**Added**
+- `plan-hook.sh` (`--guards`, Claude Code): `pl check` runs on the plan before the user is asked to accept it, and the accepted plan is saved for `pl apply`. A plan without steps needs a `Lite: <reason>` line.
+- `pl apply` refuses a protected branch when it takes the saved plan.
+- Guard: a recursive delete inside the repo asks first when the directory holds files git cannot bring back (an ignored `data/`, uncommitted work). Follows `guards.destructive`.
+- `verify.py` gained what only the old `vf` had: the `unittest` fallback when pytest is missing or broken, `NOTHING VERIFIED (exit 2)` when no lint, typecheck or test command ran (CLI only; hooks and `pre-push` do not block on it), and the `(affected only)` tag.
+
+**Changed**
+- `verify.py`: under `auto`, "pytest collected no tests" is a SKIP (it was a FAIL), and a missing `pytest-cov` runs the tests without coverage (it was a FAIL). `verify.tests: true` keeps both strict.
+- `README.md` is an installation guide now; the details moved to `docs/reference.md`.
+- `vf` used to run ruff only when the project configured it; it now runs ruff whenever it is installed, including `ruff format --check`. Set `verify.lint` and `verify.format` to `false` in a project that does not use ruff.
+- `pl check` looks for `TODO` and placeholders in the plan's fields only, not in the prose around them.
+- `pl check` no longer blocks a file that an earlier step marks `(new)`, a file the branch itself deleted (so `pl apply` can run again), a generic such as `Map<string, number>`, or a step whose code block has a `# comment` line.
+- `vf`: a passing verdict names the stages that should have run but could not, e.g. `VERDICT: PASS (exit 0) - NOT CHECKED: diff-cover (reason above; tell the user)`. Exit codes are unchanged. Before, a missing tool showed only in the stage's own row, and not at all for `format` and `typecheck`.
+- `vf`: in a repository without Python files the ruff stage is a SKIP, not a PASS, so it no longer hides `NOTHING VERIFIED`.
+- The `.gitignore` rules for what `vf` writes (`.coverage`, `.agentkit/coverage.xml`, `.agentkit/scripts/__pycache__/`) are added by every install, not only with `--guards`.
+- `plan.py`, `verify.py`, `run.py`, `repomap.py` and `akcore.py` are installed to `.agentkit/scripts/` by every install, not only with `--guards`. Commit that folder.
+
+**Fixed** (found by running three tasks in a fresh repo and upgrading a clone of a real project on Windows)
+- `diff-cover`: a changed Python file that no test imports is missing from the coverage report, so it passed unseen. It now counts as uncovered. New files that are not committed yet are measured too.
+- `vf` found ruff, pytest and diff-cover only on `PATH`; it now also looks where `pip install --user` puts them. A user's own `--cov=…` in `pytest_args` is no longer overridden, and `--detect` recognises `python -m pytest`.
+- Guards ran for the Bash tool only, so the same command through the PowerShell tool was not checked. The hook now matches both; `install.py --guards` updates the matcher of an existing install.
+- Guard: `cd <other repo> && git commit` was judged by the branch of the first repository. Reading `core.hooksPath` is no longer blocked.
+- Scope: a plan can name its `Base:` branch; without it, a FAIL on a stacked branch says what to add.
+- `ruff-fix.sh` deleted an import whose use came with the next edit, and sorted imports as third-party while the project module did not exist yet.
+- `ruff-fix.sh` did nothing, without a word, in a project whose `verify.lint` is its own ruff command (`uv run ruff check .`); with `ruff_cmd` set it now runs. It no longer formats when `verify.format` is `false`.
+- `diff-cover` names a module no test imports on a passing row too: tested lines elsewhere in a big branch can keep the total above `fail_under`.
+- `nt`: plan files were listed as task notes, and `nt sync` closed a branch that had no commit yet.
+- Installer: without symlinks (Windows) the copies in `.claude/skills/` were never updated, so Claude Code kept loading the old skills. An untouched copy is refreshed; an edited one is kept with a WARN (exit 2).
+- Installer: a NOTE when `CLAUDE.md` still tells the agent to use a command or skill that is gone.
+- Installer: a removed skill installed from a commit between two releases was reported as modified.
+- Test suites no longer pick up a git repository above their temp folder.
+
+**Migration (0.5.0 -> 0.6.0)**: run `install.py` again with the flags you used before, then commit `.agentkit/scripts`.
+- A running task goes on: its plan, task note and decisions stay where they are. A plan still in the old `## 1.` format must be rewritten as `### Step 1:`.
+- Removed skills, `/task` and `plan-step.sh` are deleted when unmodified; an edited copy is kept with a WARN. Rules of your own that call `dbg` get a WARN; `pl`, `vf`, `run` and `rmap` keep working.
+
+## 0.5.0
+
+The kit gets smaller. Two optional skills and the git skill are gone, grilling moves inside `writing-plans`, `debugging-systematically` becomes core, and `notes/knowledge.md` is new. The verify engine is unchanged (next release). Skill descriptions that are always loaded: 888 -> 469 tokens (`validate_skills.py` prints both); `README.md` 857 -> 480 lines.
 
 **Removed**
 - `crafting-prompts` and `tracking-experiments` (skills, short names `pk` and `ex`, the `prompts` and `experiments` config blocks, their README sections and tests). Your own `experiments/` and `prompts/` data is never touched.
@@ -31,7 +78,7 @@ Version 0.5.0: the kit gets smaller. Two optional skills and the git skill are g
 
 ## v0.4.0
 
-Behaviour change, hence `VERSION` 0.4.0: the guards block and ask in more places. A repo that relied on the old behaviour can set `guards.destructive` and `fs.outside_repo_write` to `allow`, or `fs.deny_read` to `[]` ([rules](README.md#guard-rules)).
+Behaviour change, hence `VERSION` 0.4.0: the guards block and ask in more places. A repo that relied on the old behaviour can set `guards.destructive` and `fs.outside_repo_write` to `allow`, or `fs.deny_read` to `[]` ([rules](docs/reference.md#guard-rules)).
 
 **Added (guards)**
 - `guard.py bash` rules: **BLOCK** `--no-verify` and `commit -n`, `git -c core.hooksPath=…`, `git config … core.hooksPath`, force push (`-f`, `--force`, `--force-with-lease`, `--force-if-includes`, `+refspec`) to a protected branch, and `verify.py`/`vf`/`verify.sh` piped (`|`, `|&`) into another command. **Ask** (`guards.destructive`: ask | block | allow) on `reset --hard|--merge|--keep`, `branch -D`, `clean -f`, `stash drop|clear`, `checkout -- <path>`, `restore` without `--staged`, `push --delete`, `filter-branch`, `filter-repo`, `update-ref -d`, `reflog expire`, `gc --prune=now` and a force push to an unprotected branch.
@@ -64,13 +111,13 @@ Behaviour change, hence `VERSION` 0.4.0: the guards block and ask in more places
 ## v0.3.2
 
 **Fixed**
-- `verify.sh --hook` no longer loops the Stop hook while the agent waits for the user. It reads `stop_hook_active` from the hook input and never exits 2 when it is true (summary still printed, exit 0). A plan that is saved but not applied (no task note) is `SKIP` in hook mode instead of `FAIL`; the plain CLI and `--push` are unchanged ([hook mode](README.md#verify-hook-mode), FAILURES.md 2026-11-07).
+- `verify.sh --hook` no longer loops the Stop hook while the agent waits for the user. It reads `stop_hook_active` from the hook input and never exits 2 when it is true (summary still printed, exit 0). A plan that is saved but not applied (no task note) is `SKIP` in hook mode instead of `FAIL`; the plain CLI and `--push` are unchanged ([hook mode](docs/reference.md#verify-hook-mode), FAILURES.md 2026-11-07).
 
 ## v0.3.1
 
 **Added**
 - `verify.sh --stages <list>` and `--push`; `guards.hook_stages` (Stop hook) and `guards.push_stages` (`pre-push`) pick which stages each caller runs, e.g. lint + scope on every turn, tests + diff-cover before a push. Unknown names fail.
-- `install.py --guards` checks that bash finds `jq` before writing anything, and exits 1 with install hints if not. `jq` is documented as a prerequisite in [Install](README.md#2-install).
+- `install.py --guards` checks that bash finds `jq` before writing anything, and exits 1 with install hints if not. `jq` is documented as a prerequisite in [Install](README.md#1-requirements).
 
 **Fixed**
 - The installer writes `.agentkit/scripts/** text eol=lf` to `.gitattributes`: with `core.autocrlf=true` git checked the scripts out with CRLF and bash failed on them.
@@ -81,7 +128,7 @@ Behaviour change, hence `VERSION` 0.4.0: the guards block and ask in more places
 The kit's first versioned release (`VERSION`); it follows the unversioned "v3" below.
 
 **Added**
-- `scripts/` guards: `guard-git.sh`, `verify.sh`, `pre-push`, `plan-step.sh`, `ruff-fix.sh`, `lib.sh`, and `test-kit.sh` with bash tests ([Guards](README.md#13-guards-scripts-that-always-run-v030)).
+- `scripts/` guards: `guard-git.sh`, `verify.sh`, `pre-push`, `plan-step.sh`, `ruff-fix.sh`, `lib.sh`, and `test-kit.sh` with bash tests ([Guards](docs/reference.md#guards)).
 - `install.py --guards [--team]` (scripts, Claude Code hooks merge, `pre-push` block, `merge.ff` prompt); `--uninstall-git-hooks` also removes the `pre-push` block.
 - `FAILURES.md` and the failure-log rule in `AGENTS.md`; the installer creates a header-only `FAILURES.md` in your repo.
 - `guards` section in `.agentkit.example.json`; `templates/claude-hooks.json`.
@@ -105,6 +152,6 @@ The kit's first versioned release (`VERSION`); it follows the unversioned "v3" b
 - `AGENTS.md` is generated from the installed skills.
 
 **Added**
-- `install.py --git-hooks` / `--uninstall-git-hooks` (see [Git hooks](README.md#11-git-hooks)); `lint-msg` accepts `fixup!`, `squash!`, `amend!` and ignores the `git commit -v` scissors section.
+- `install.py --git-hooks` / `--uninstall-git-hooks` (see [Git hooks](docs/reference.md#git-hooks)); `lint-msg` accepts `fixup!`, `squash!`, `amend!` and ignores the `git commit -v` scissors section.
 - `tools/selftest.py` (35 scenarios, `--cp1252`) and GitHub Actions CI on 3 OSes × Python 3.9 / 3.13.
-- `tools/bench/` benchmark harness with a fake `claude` for tests ([Benchmark](README.md#12-benchmark-does-the-kit-help)).
+- `tools/bench/` benchmark harness with a fake `claude` for tests ([Benchmark](docs/reference.md#benchmark)).

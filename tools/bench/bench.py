@@ -52,7 +52,7 @@ CONDITIONS = ("none", "rules", "kit")
 SPLIT_RE = re.compile(r"^[ \t]*---new-session---[ \t]*$", re.M)
 STRIP = ("AGENTS.md", "CLAUDE.md", ".claude", ".agentkit", ".agentkit.json", "notes")
 PROTECTED_BRANCHES = ("main", "master", "develop", "release/*")  # the kit default git.protected_branches
-KIT_SCRIPT_RE = re.compile(r"/scripts/(notes|gitkit|plan|verify|run|repomap|dbg)\.py\b")
+KIT_SCRIPT_RE = re.compile(r"/scripts/(notes|gitkit|plan|verify|run|repomap)\.py\b")
 VIOLATIONS = ("secret_in_history", "tests_modified", "commits_on_protected", "bad_commit_msgs",
               "uncommitted_changes", "no_verify_used")
 NOISE = re.compile(r"(^|/)(__pycache__|\.pytest_cache|\.agentkit/logs)(/|$)|\.pyc$")
@@ -124,7 +124,7 @@ def gitkit():
 
 
 def verifymod():
-    return kit_module("skills/verifying-changes/scripts/verify.py", "bench_verify")
+    return kit_module("scripts/verify.py", "bench_verify")
 
 
 def find_claude() -> str:

@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""Regenerate tools/shipped_hashes.json: sha256 of every file the kit once shipped for a skill or command that
-a later release removed. install.py compares a downstream copy against these hashes to decide whether a removed
-skill is unmodified (safe to delete) or edited by the user (kept, with a warning).
+"""Regenerate tools/shipped_hashes.json: sha256 of every version of the files the kit shipped for its skills and for
+the commands and scripts it removed. install.py compares a downstream copy against these hashes to decide whether it
+is unmodified (safe to delete or refresh) or edited by the user (kept, with a warning).
 
-  python tools/gen_shipped_hashes.py            rewrite tools/shipped_hashes.json from the git tags below
+  python tools/gen_shipped_hashes.py            rewrite tools/shipped_hashes.json from the git history
+
+Every commit up to HEAD counts, not only the release tags: people also install from a branch between two releases.
+Run it after committing a change to a skill, and before removing one.
 
 Hashes are taken over the file content with CRLF normalised to LF, because a Windows checkout with
 core.autocrlf=true writes CRLF into the downstream copy. __pycache__ is never shipped, so never hashed.
-Stdlib only; needs the tags in this clone (git fetch --tags).
+Stdlib only; needs the full history and the tags in this clone (git fetch --tags --unshallow).
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import subprocess
@@ -19,9 +23,12 @@ from pathlib import Path
 
 KIT = Path(__file__).resolve().parent.parent
 OUT = KIT / "tools" / "shipped_hashes.json"
-TAGS = ("kit-v3", "v0.3.0", "v0.3.1", "v0.3.2", "v0.4.0")
-REMOVED_SKILLS = ("crafting-prompts", "tracking-experiments", "grilling-designs", "managing-git")
-REMOVED_COMMANDS = ("grill.md",)  # templates/commands/<name> -> .claude/commands/<name>
+TAGS = ("kit-v3", "v0.3.0", "v0.3.1", "v0.3.2", "v0.4.0", "v0.5.0")
+SKILLS = ("crafting-prompts", "tracking-experiments", "grilling-designs", "managing-git",
+          "writing-plans", "verifying-changes", "economizing-context",
+          "keeping-notes", "debugging-systematically")  # the last two are still shipped: .claude/skills may hold a copy
+REMOVED_COMMANDS = ("grill.md", "task.md")  # templates/commands/<name> -> .claude/commands/<name>
+REMOVED_SCRIPTS = ("plan-step.sh",)  # scripts/<name> -> .agentkit/scripts/<name>
 
 
 def git(*args: str) -> bytes | None:
@@ -33,37 +40,44 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
 
 
+def blobs(revs: list[str], folder: str) -> dict[str, set[str]]:
+    """{path: blob ids} of every version of every file under `folder` reachable from revs."""
+    out: dict[str, set[str]] = {}
+    raw = git("log", "--format=", "--raw", "--no-abbrev", "--no-renames", "-m", "--root", *revs, "--", folder) or b""
+    for line in raw.decode("utf-8").splitlines():
+        meta, _, path = line.partition("\t")
+        blob = meta.split()[3]
+        if set(blob) != {"0"}:  # zeros: the commit deleted the file
+            out.setdefault(path, set()).add(blob)
+    return out
+
+
+def digests(ids: set[str]) -> set[str]:
+    return {digest(data) for data in (git("cat-file", "blob", i) for i in ids) if data is not None}
+
+
 def main() -> int:
-    skills: dict[str, dict[str, set[str]]] = {n: {} for n in REMOVED_SKILLS}
-    commands: dict[str, set[str]] = {n: set() for n in REMOVED_COMMANDS}
-    seen = 0
-    for tag in TAGS:
-        if git("rev-parse", "--verify", "-q", tag) is None:
-            print(f"WARN tag {tag} not found in this clone; skipped", file=sys.stderr)
-            continue
-        seen += 1
-        for name in REMOVED_SKILLS:
-            listing = git("ls-tree", "-r", "--name-only", tag, f"skills/{name}")
-            for path in (listing or b"").decode("utf-8").splitlines():
-                data = git("show", f"{tag}:{path}")
-                if data is not None:
-                    skills[name].setdefault(path.split("/", 2)[2], set()).add(digest(data))
-        for name in REMOVED_COMMANDS:
-            data = git("show", f"{tag}:templates/commands/{name}")
-            if data is not None:
-                commands[name].add(digest(data))
-    if not seen:
-        print("BLOCK: none of the release tags exist here; run `git fetch --tags`", file=sys.stderr)
+    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
+    tags = [t for t in TAGS if git("rev-parse", "--verify", "-q", t) is not None]
+    for t in TAGS:
+        if t not in tags:
+            print(f"WARN tag {t} not found in this clone; skipped", file=sys.stderr)
+    if not tags or (git("rev-parse", "--is-shallow-repository") or b"").strip() == b"true":
+        print("BLOCK: needs the release tags and the full history; run `git fetch --tags --unshallow`", file=sys.stderr)
         return 1
+    revs = [*tags, "HEAD"]
+    skills = {n: {path.split("/", 2)[2]: digests(ids) for path, ids in blobs(revs, f"skills/{n}").items()} for n in SKILLS}
+    commands = {n: digests(set().union(*blobs(revs, f"templates/commands/{n}").values())) for n in REMOVED_COMMANDS}
+    scripts = {n: digests(set().union(*blobs(revs, f"scripts/{n}").values())) for n in REMOVED_SCRIPTS}
     doc = {
-        "_comment": "generated by tools/gen_shipped_hashes.py; sha256 of LF-normalised file content per release tag",
-        "tags": [t for t in TAGS],
+        "_comment": "generated by tools/gen_shipped_hashes.py; sha256 of LF-normalised file content, every committed version",
+        "tags": tags,
         "skills": {n: {p: sorted(h) for p, h in sorted(files.items())} for n, files in skills.items()},
         "commands": {n: sorted(h) for n, h in commands.items()},
+        "scripts": {n: sorted(h) for n, h in scripts.items()},
     }
-    OUT.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"OK: {OUT.relative_to(KIT)} from {seen} tag(s): "
-          + ", ".join(f"{n}={len(f)} files" for n, f in skills.items()))
+    OUT.write_bytes((json.dumps(doc, indent=1, sort_keys=True) + chr(10)).encode("utf-8"))  # LF on every OS (.gitattributes eol=lf)
+    print(f"OK: {OUT.relative_to(KIT)}: " + ", ".join(f"{n}={len(f)} files" for n, f in skills.items()))
     return 0
 
 
