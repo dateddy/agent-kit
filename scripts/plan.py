@@ -13,6 +13,7 @@ Plan file format (markdown; other headings and prose are allowed and ignored):
   # Plan: <goal>
   Constraints: <...>          Done when: <...>          Out of scope: <...>
   Decisions: D-3a7f, D-91c2   (optional; ids must exist in notes/decisions.md)
+  Base: feat/parent           (optional; the unmerged branch this one builds on: the scope check compares with it)
   ### Step 1: <step title>
   - Files: src/a.py, tests/test_a.py (new)
   - Contract: <signatures, input/output, invariants; may span lines>
@@ -40,7 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import akcore as ak  # noqa: E402
 
 OK, BLOCK, WARN = 0, 1, 2
-HEAD_FIELDS = ("Constraints", "Done when", "Out of scope", "Decisions")
+HEAD_FIELDS = ("Constraints", "Done when", "Out of scope", "Decisions", "Base")
 STEP_FIELDS = ("Files", "Contract", "Tests", "Out of scope", "Verify")
 OPTIONAL = ("Verify",)
 STEP_LINE = re.compile(r"^###\s+Step\s+(\d+)\s*:\s*(.*)$")
@@ -163,6 +164,11 @@ def planned_files(plan: Path, note: Path) -> tuple[list[str], str]:
     return files, ""
 
 
+def base_line(plan: Path) -> str:
+    """The branch named by the plan's `Base:` line, or "". Used by the scope stage of verify.py."""
+    return parse(read(plan))["head"].get("Base", "").strip().strip("`") if plan.is_file() else ""
+
+
 # ---------------------------------------------------------------- where things live
 def root() -> Path:
     return ak.repo_root() or Path.cwd()
@@ -231,6 +237,9 @@ def check_text(text: str, r: Path) -> tuple[list[str], list[str], dict]:
             errs.append(f"decision {i} not found in {rel(dec_file, r)}")
         elif known[i]:
             warns.append(f"{i} is superseded by {known[i]} — reference {known[i]} instead")
+    base = head.get("Base", "").strip().strip("`")
+    if base and all(ak.git(["rev-parse", "--verify", "-q", f"{x}^{{commit}}"], r)[0] for x in (base, f"origin/{base}")):
+        warns.append(f"Base: '{base}' is not a branch here — the scope check will compare with the base branch")
     if not steps:
         errs.append("no steps ('### Step 1: <title>')")
     if len(steps) > MAX_STEPS_WARN:

@@ -39,7 +39,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import akcore as ak  # noqa: E402
-from plan import planned_files  # noqa: E402
+from plan import base_line, planned_files  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ALL_STAGES = ("format", "lint", "typecheck", "tests", "integrity", "diff-cover", "scope")
@@ -523,6 +523,26 @@ def in_plan(path: str, allowed: list[str]) -> bool:
     return False
 
 
+def scope_base(ctx: Ctx, plan: Path) -> str:
+    """What the scope check compares with: the plan's `Base:` branch while it is not merged, else the base branch."""
+    name = base_line(plan)
+    for ref in (name, f"origin/{name}") if name else ():
+        if ak.git(["rev-parse", "--verify", "-q", f"{ref}^{{commit}}"], ctx.root)[0] == 0:
+            merged = ak.git(["merge-base", "--is-ancestor", ref, ctx.base], ctx.root)[0] == 0
+            return ctx.base if merged else ref
+    return ctx.base
+
+
+def stacked_on(ctx: Ctx, bad: list[str]) -> str:
+    """The unmerged local branch this one was created from, when it accounts for some of the out-of-plan files; else ""."""
+    refs = ak.git_lines(["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "--merged=HEAD",
+                         f"--no-merged={ctx.base}", "refs/heads"], ctx.root)
+    for ref in refs:
+        if ref != ctx.branch and set(bad) & set(ak.git_lines(["diff", "--name-only", f"{ctx.base}...{ref}"], ctx.root)):
+            return ref
+    return ""
+
+
 def stage_scope(ctx: Ctx) -> Res:
     tasks = ctx.cfg.notes_dir() / "tasks"
     plan = tasks / f"{ak.slug(ctx.branch or 'detached')}.plan.md"
@@ -536,12 +556,18 @@ def stage_scope(ctx: Ctx) -> Res:
     if why:
         return Res("FAIL", detail=why)
     logged = branch_decisions(ctx)
-    bad = [f for f in ctx.changed if not in_plan(f, allowed) and not (logged and mentions(logged, f))]
+    base = scope_base(ctx, plan)
+    changed = ctx.changed if base == ctx.base else changed_files(ctx.root, base, ctx.ignores)
+    bad = [f for f in changed if not in_plan(f, allowed) and not (logged and mentions(logged, f))]
     if not bad:
-        return Res("PASS")
+        return Res("PASS", "" if base == ctx.base else f"compared with {base} (Base: in the plan)")
     lines = [f"Out-of-plan file: {f}. Log the reason in the decision log or revert." for f in bad[:10]]
     if len(bad) > 10:
         lines.append(f"(+{len(bad) - 10} more)")
+    parent = stacked_on(ctx, bad) if base == ctx.base else ""
+    if parent:
+        lines.append(f"This branch was created from {parent}, which is not merged into {ctx.base}. If its files are the ones above, "
+                     f"add the line `Base: {parent}` under `# Plan:` in {plan.relative_to(ctx.root).as_posix()}, or merge it first.")
     lines.append('(log: nt decide --topic scope --text "<path>: <why>")')
     return Res("FAIL", detail="\n".join(lines))
 

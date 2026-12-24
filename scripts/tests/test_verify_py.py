@@ -568,6 +568,59 @@ class ScopeTests(VerifyCase):
         self.assertEqual(rc, 1)
         self.assertIn("Out-of-plan file: src/other.py. Log the reason in the decision log or revert.", err)
 
+    def stacked(self, base=""):
+        """feat/child on top of the unmerged feat/parent; the child's plan lists only its own file."""
+        self.commit(".gitignore", "/notes/tasks/\n")
+        self.branch("feat/parent")
+        self.commit("src/p.py")
+        self.branch("feat/child")
+        self.commit("src/a.py")
+        tasks = self.repo / "notes" / "tasks"
+        tasks.mkdir(parents=True)
+        (tasks / "feat--child.plan.md").write_text(PLAN.replace("Constraints: none\n", "Constraints: none\n" + base), encoding="utf-8")
+        (tasks / "feat--child.md").write_text("# Task: x\n\n## Plan\n- [ ] 1. Parse\n", encoding="utf-8")
+
+    def test_a_stacked_branch_is_told_about_base(self):
+        self.stacked()
+        rc, _, err = self.run_v("--stages", "scope")
+        self.assertEqual(rc, 1, err)
+        self.assertIn("Out-of-plan file: src/p.py", err)
+        self.assertIn("add the line `Base: feat/parent` under `# Plan:` in notes/tasks/feat--child.plan.md", err)
+
+    def test_base_line_compares_with_the_parent(self):
+        self.stacked("Base: `feat/parent`\n")
+        rc, _, err = self.run_v("--stages", "scope")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("compared with feat/parent", err)
+        self.commit("src/other.py")  # the child's own out-of-plan file is still found
+        rc, _, err = self.run_v("--stages", "scope")
+        self.assertEqual(rc, 1, err)
+        self.assertIn("Out-of-plan file: src/other.py", err)
+        self.assertNotIn("src/p.py", err)
+
+    def test_base_line_is_dropped_once_the_parent_is_merged_or_gone(self):
+        self.stacked("Base: feat/parent\n")
+        git(self.repo, "switch", "-q", "main")
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "merge", "feat/parent")
+        self.commit("src/later.py")
+        git(self.repo, "switch", "-q", "feat/child")
+        git(self.repo, "merge", "-q", "-m", "sync", "main")
+        for _ in range(2):  # with the merged parent, then without it
+            rc, _, err = self.run_v("--stages", "scope")
+            self.assertEqual(rc, 0, err)
+            subprocess.run(["git", "branch", "-D", "feat/parent"], cwd=self.repo, capture_output=True)
+
+    def test_an_ordinary_out_of_plan_file_gets_no_base_hint(self):
+        self.stacked("Base: feat/typo\n")
+        git(self.repo, "switch", "-q", "main")
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "merge", "feat/parent")
+        git(self.repo, "switch", "-q", "feat/child")
+        (self.repo / "loose.py").write_text("x = 1\n", encoding="utf-8")
+        rc, _, err = self.run_v("--stages", "scope")
+        self.assertEqual(rc, 1, err)
+        self.assertIn("Out-of-plan file: loose.py", err)
+        self.assertNotIn("Base:", err)
+
 
 class IntegrityTests(VerifyCase):
     def test_integrity_cli_exit_2_on_a_deleted_test(self):
