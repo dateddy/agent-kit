@@ -17,6 +17,7 @@ Five skills become two. What a script or hook enforces no longer has a skill rep
 **Added**
 - `plan-hook.sh` (`--guards`, Claude Code): `pl check` runs on the plan before the user is asked to accept it, and the accepted plan is saved for `pl apply`. A plan without steps needs a `Lite: <reason>` line. Tested with hook-shaped JSON; not yet exercised in a live session.
 - `pl apply` refuses a protected branch when it takes the saved plan.
+- Guard: a recursive delete inside the repo asks first when the directory holds files git cannot bring back (an ignored `data/`, uncommitted work). Follows `guards.destructive`.
 - `verify.py` gained what only the old `vf` had: the `unittest` fallback when pytest is missing or broken, `NOTHING VERIFIED (exit 2)` when no lint, typecheck or test command ran (CLI only; hooks and `pre-push` do not block on it), and the `(affected only)` tag.
 
 **Changed**

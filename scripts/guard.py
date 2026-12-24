@@ -10,6 +10,8 @@ stdout carries nothing but the "ask" JSON; every other message goes to stderr.
 """
 from __future__ import annotations
 
+import fnmatch
+import glob
 import json
 import os
 import re
@@ -598,6 +600,20 @@ class Judge:
             return
         self.record(write_decision(resolve_path(target, self.cwd), self.repo(), self.cfg, self.rules()))
 
+    def check_lost(self, target: str, label: str) -> None:
+        """A directory of the repo deleted with everything in it: ask when git could not bring all of it back."""
+        if not target or _has_variable(target) or not (self.cwd_known or _anchored(target)) or destructive_policy(self.cfg) == "allow":
+            return   # an unresolved target has been asked about in check_target
+        full = os.path.join(self.cwd, _expand(target)).rstrip("/\\")
+        lost: list[str] = []
+        for p in sorted(glob.glob(full)) if any(c in target for c in _GLOB_CHARS) and not os.path.lexists(full) else [full]:
+            path = resolve_path(p, self.cwd)
+            if os.path.lexists(p) and not os.path.islink(p) and self.repo().common and self.repo().in_repo(path):
+                lost += [x for x in unrecoverable(path) if x not in lost]
+        if lost:
+            more = f" (+{len(lost) - 3} more)" if len(lost) > 3 else ""
+            self.record(_destructive(self.cfg, label, f"git cannot bring back {', '.join(lost[:3])}{more}"))
+
     def check_reads(self, words: list[str]) -> None:
         """Any word that resolves to a path matching fs.deny_read (and not fs.allow_read) is blocked."""
         for word in words:
@@ -624,6 +640,8 @@ class Judge:
             return
         for t, destructive in write_targets(prog, w[i + 1:]):
             self.check_target(t, prog, destructive)
+            if prog == "rm" and any(a == "--recursive" or re.fullmatch(r"-[A-Za-z]*[rR][A-Za-z]*", a) for a in w[i + 1:]):
+                self.check_lost(t, "rm -r")
         if op == "`" and prog in _DESTRUCTIVE_PROGS:  # the lexer cuts a command at a backtick: what follows is not seen
             self.record(_destructive(self.cfg, prog, "a command substitution (`...`) may supply its target, which the guard cannot resolve"))
         self.check_reads(w[i:] + [t for _, t in redirs])
@@ -641,6 +659,8 @@ class Judge:
         targets = ps_write_targets(prog, w[1:])
         for t, destructive in targets:
             self.check_target(t, prog, destructive)
+            if prog in _PS_REMOVE and (any(re.match(r"-r(e|$)", a.lower()) for a in w[1:]) or os.path.isdir(os.path.join(self.cwd, _expand(t)))):
+                self.check_lost(t, prog)
         if _PS_WRITES.get(prog, ("", False))[1] and (op == "(" or not targets):  # Remove-Item (expr); ... | Remove-Item
             self.record(_destructive(self.cfg, prog, "its target comes from an expression or a pipeline, which the guard cannot resolve"))
         colon = [x.split(":", 1)[1] for x in w if x.startswith("-") and ":" in x]  # -Path:file
@@ -1127,6 +1147,7 @@ _PS_WRITES: dict[str, tuple[str, bool]] = {
     **dict.fromkeys(("set-content", "sc", "add-content", "ac", "out-file", "tee-object", "tee", "new-item", "ni", "mkdir", "md",
                      "export-csv", "epcsv", "export-clixml"), ("first", False)),
 }
+_PS_REMOVE = frozenset(("remove-item", "ri", "rm", "rmdir", "rd", "del", "erase"))
 _PS_PATH_PARAMS = ("path", "literalpath", "pspath", "filepath")
 _PS_VALUE_PARAMS = ("value", "encoding", "itemtype", "type", "filter", "include", "exclude", "erroraction", "ea", "name", "newname",
                     "stream", "credential", "width", "delimiter", "inputobject", "variable", "target", "tosession", "fromsession")
@@ -1290,6 +1311,36 @@ class RepoInfo:
             d = parent
         rc, out = git(["rev-parse", "--git-common-dir"], cwd=d)
         return rc == 0 and bool(out) and _cmp(resolve_path(out, d)) == _cmp(self.common)
+
+
+# made again by a tool: deleting them loses nothing, even though git does not have them
+_REGENERABLE = ("__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".hypothesis", ".tox", ".nox", ".venv", "venv",
+                "node_modules", "dist", "build", "htmlcov", "*.egg-info", ".coverage", ".coverage.*", "coverage.xml")
+
+
+def unrecoverable(path: str) -> list[str]:
+    """What git could not restore if `path` (absolute, existing, in a repository) were deleted: ignored, untracked and modified files."""
+    def regenerable(p: str) -> bool:
+        return any(fnmatch.fnmatchcase(part, pat) for part in p.strip("/").split("/") for pat in _REGENERABLE)
+
+    if os.path.lexists(os.path.join(path, ".git")):
+        return [f"{os.path.basename(path)}/ (a git repository with its history)"]
+    is_dir = os.path.isdir(path)
+    cwd = path if is_dir else os.path.dirname(path)
+    rc, top = git(["rev-parse", "--show-toplevel"], cwd=cwd)
+    if rc != 0 or regenerable(path[len(resolve_path(top, cwd)):]):
+        return []
+    _, out = git(["status", "--porcelain", "-z", "--ignored", "--untracked-files=normal", "--", "." if is_dir else os.path.basename(path)], cwd=cwd)
+    found = []
+    entries = iter(out.split("\0"))
+    for e in entries:
+        code, name = e[:2], e[3:]
+        if "R" in code or "C" in code:
+            next(entries, None)   # the old name
+        if not name or regenerable(name) or code.strip() == "D":
+            continue
+        found.append(f"{name} ({'ignored by git' if code == '!!' else 'not committed'})")
+    return found
 
 
 def resolve_pattern(pat: str, base: str) -> str:

@@ -1238,6 +1238,38 @@ class BashFsTests(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self.assertEqual(self.judge(cmd, data, cwd).kind, want)
 
+    def test_recursive_delete_of_what_git_cannot_restore(self):
+        repo = os.path.join(self.tmp, "lost")
+        def put(rel, text="x"):
+            os.makedirs(os.path.dirname(os.path.join(repo, rel)), exist_ok=True)
+            with open(os.path.join(repo, rel), "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+        for rel in ("src/a.py", "docs/a.md", "docs/__pycache__/a.pyc", "data/raw/big.csv", "new/n.py", ".venv/x", "build/x", "sub mod/.git/HEAD"):
+            put(rel)
+        put(".gitignore", "/data/\n__pycache__/\n.venv/\nbuild/\nsub*/\n")
+        os.makedirs(os.path.join(repo, "empty"))
+        run = lambda *a: subprocess.run(["git", *a], cwd=repo, env=self.env, check=True, capture_output=True)  # noqa: E731
+        run("init", "-q")
+        run("add", "src", "docs", ".gitignore")
+        run("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x")
+        put("src/a.py", "edited")
+        asks = ["rm -rf data", "rm -r ./data/", "rm -fR data/raw", "rm --recursive data", "rm -rf docs data", "cd data && rm -rf raw", "rm -rf d*",
+                "rm -rf new", "rm -rf src", "rm -rf .", "rm -rf ./*", "rm -rf 'sub mod'", "bash -c 'rm -rf data'", "powershell -Command \"rd data\"",
+                "cmd /c \"rmdir /s /q data\""]
+        fine = ["rm -rf docs", "rm -rf .venv build docs/__pycache__", "rm -rf empty missing", "rm data/raw/big.csv", "rmdir empty", "ls -r data",
+                "cd docs && rm -rf __pycache__"]
+        self.kinds(asks, "ask", cwd=repo)
+        self.kinds(fine, "allow", cwd=repo)
+        for cmd, want in (("Remove-Item -Recurse -Force data", "ask"), ("ri .\\data -r", "ask"), ("rm data", "ask"), ("Remove-Item -Path new", "ask"),
+                          ("Remove-Item -Recurse docs", "allow"), ("Remove-Item -Recurse .venv, build", "allow"), ("Remove-Item data\\raw\\big.csv", "allow")):
+            with self.subTest(ps=cmd):
+                j = guard.Judge(guard.Config(self.NO_ALLOW), "feat", repo)
+                j.scan(cmd, 0, ps=True)
+                self.assertEqual(j.decision().kind, want)
+        self.assertIn("data/ (ignored by git)", self.judge("rm -rf data", cwd=repo).message)
+        self.kinds(["rm -rf data"], "block", data={"guards": {"destructive": "block"}}, cwd=repo)
+        self.kinds(["rm -rf data"], "allow", data={"guards": {"destructive": "allow"}}, cwd=repo)
+
     def test_write_targets_table(self):
         table = [
             ("rm", ["-rf", "a", "b"], [("a", True), ("b", True)]),
