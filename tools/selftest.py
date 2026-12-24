@@ -72,6 +72,7 @@ def rmtree(p: Path) -> None:
 
 def child_env(extra: dict | None = None, force_cp1252: bool = False) -> dict:
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+    env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(tempfile.gettempdir()))  # a stray ~/.git is not our repo
     if CP1252 or force_cp1252:
         env["PYTHONIOENCODING"] = "cp1252"
     env.update(extra or {})
@@ -494,7 +495,7 @@ def g1(t: T):
         check(f.is_file() and b"\r" not in f.read_bytes(), f"{n} missing or has CR")
     hooks = settings_of(d)["hooks"]
     check(set(hooks) == {"PreToolUse", "PostToolUse", "Stop"}, f"events: {sorted(hooks)}")
-    check(hooks["PreToolUse"][0]["matcher"] == "Bash" and "guard-git.sh" in hooks["PreToolUse"][0]["hooks"][0]["command"], "PreToolUse")
+    check(hooks["PreToolUse"][0]["matcher"] == "Bash|PowerShell" and "guard-git.sh" in hooks["PreToolUse"][0]["hooks"][0]["command"], "PreToolUse")
     check(hooks["PreToolUse"][1]["matcher"] == "Edit|Write|MultiEdit|NotebookEdit" and "guard-fs.sh" in hooks["PreToolUse"][1]["hooks"][0]["command"],
           f"PreToolUse guard-fs: {hooks['PreToolUse']}")
     check(hooks["PostToolUse"][0]["matcher"] == "Edit|Write" and "ruff-fix.sh" in hooks["PostToolUse"][0]["hooks"][0]["command"], "PostToolUse")
@@ -598,12 +599,21 @@ def g7(t: T):
     s = settings_of(d)
     cmds = [h["command"] for g in s["hooks"]["PreToolUse"] for h in g["hooks"]]
     check(len(cmds) == 3 and sum("guard-git.sh" in c for c in cmds) == 1 and sum("guard-fs.sh" in c for c in cmds) == 1, f"PreToolUse: {cmds}")
+    check(s["hooks"]["PreToolUse"][0]["matcher"] == "Bash|PowerShell", f"the old matcher was not widened: {s['hooks']['PreToolUse'][0]}")
     post = [h["command"] for g in s["hooks"]["PostToolUse"] for h in g["hooks"]]
     check(sum("ruff-fix.sh" in c for c in post) == 1 and sum("plan-hook.sh" in c for c in post) == 1 and len(post) == 2, f"PostToolUse: {post}")
     check(len(s["hooks"]["Stop"]) == 1, "an old hook was duplicated")
     deny = s["permissions"]["deny"]
     check(deny[0] == "Bash(curl *)" and "Read(~/.ssh/**)" in deny and len(deny) == len(set(deny)), f"deny: {deny}")
     check(deny.index("Read(!**/.env.example)") > deny.index("Read(**/.env.*)"), "a ! carve-out must come after the rules it carves from")
+    c = t.repo("g7c")  # the user put a hook of their own next to the kit's: that group is left alone
+    mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": cmd("guard-git.sh")}, {"type": "command", "command": "mine.sh"}]}
+    t.write(c, {".claude/settings.local.json": json.dumps({"hooks": {"PreToolUse": [mine]}})})
+    for _ in range(2):
+        kit("install", str(c), "--guards", cwd=t.base)
+    pre = settings_of(c)["hooks"]["PreToolUse"]
+    got = [g["matcher"] for g in pre if "guard-git.sh" in g["hooks"][0]["command"]]
+    check(pre[0] == mine and got == ["Bash", "PowerShell"], f"a mixed group: {pre}")
     e = t.repo("g7b")
     t.write(e, {".agentkit.json": json.dumps({"fs": {"deny_read": ["**/secret.txt", "C:/vault/**", "/srv/keys/**"], "allow_read": ["~/x", "**/secret.txt.sample"]}})})
     code, out = kit("install", str(e), "--guards", cwd=t.base)
@@ -1222,6 +1232,7 @@ def migrate_050(t: T):
     check(code == 0, f"0.5.0 pl apply: {out[-300:]}")
     code, out = kit("install", str(d), "--guards", cwd=t.base)
     check(code == 0, f"upgrade exit {code}: {out[-500:]}")
+    check("CLAUDE.md still mentions /task" in out, f"no NOTE about the removed /task in CLAUDE.md: {out[-500:]}")
     check(skills_in(d) == ALL_NOW and {p.name for p in (d / ".claude/skills").iterdir()} == ALL_NOW, f"skills: {sorted(skills_in(d))}")
     for gone in (".agentkit/skills/debugging-systematically/scripts", ".agentkit/scripts/plan-step.sh", ".claude/commands/task.md"):
         check(not (d / gone).exists(), f"{gone} is still there")
@@ -1247,6 +1258,51 @@ def migrate_050_keeps_edits(t: T):
     check(code == 2 and out.count("WARN keep") == 2 and "still call dbg" in out, f"exit {code}: {out[-600:]}")
     check(all("team tweak" in f.read_text(encoding="utf-8") for f in edited), "an edited file was changed or removed")
     check(not (d / ".agentkit/skills/verifying-changes").exists(), "an unmodified sibling should go; short names in the rules still work")
+
+
+def real_copy(d: Path, name: str) -> Path:
+    """.claude/skills/<name> as a plain directory: what an install leaves on Windows without developer mode."""
+    import shutil
+    src, link = d / ".agentkit/skills" / name, d / ".claude/skills" / name
+    link.unlink() if link.is_symlink() else shutil.rmtree(link)
+    shutil.copytree(src, link)
+    return link
+
+
+@scenario("MG9", "an upgrade refreshes the copies in .claude/skills, also stale ones; an edited copy is kept with a WARN")
+def upgrade_refreshes_skill_copies(t: T):
+    def same(link: Path, name: str) -> bool:
+        md = lambda p: (p / "SKILL.md").read_text(encoding="utf-8")  # noqa: E731
+        return md(link) == md(KIT / "skills" / name)
+    d = t.repo("copies")
+    code, out = run([sys.executable, old_kit(t, "v0.5.0") / "tools" / "install.py", d], t.base)
+    check(code == 0, f"0.5.0 install exit {code}: {out[-300:]}")
+    notes, debug = real_copy(d, "keeping-notes"), real_copy(d, "debugging-systematically")
+    check(not same(notes, "keeping-notes"), "the fixture is not an older keeping-notes")
+    # an earlier installer left the copy behind: canon is new, the copy still 0.5.0
+    md = d / ".agentkit/skills/debugging-systematically/SKILL.md"
+    md.write_text((KIT / "skills/debugging-systematically/SKILL.md").read_text(encoding="utf-8"), encoding="utf-8")
+    code, out = kit("install", str(d), cwd=t.base)
+    check(code == 0, f"upgrade exit {code}: {out[-400:]}")
+    check(same(notes, "keeping-notes"), "Claude Code still loads the old keeping-notes")
+    check(same(debug, "debugging-systematically"), "a copy left stale by an earlier install was not refreshed")
+    edited = real_copy(d, "keeping-notes") / "SKILL.md"
+    edited.write_text(edited.read_text(encoding="utf-8") + "\nteam tweak\n", encoding="utf-8")
+    code, out = kit("install", str(d), cwd=t.base)
+    check(code == 2 and "WARN keep" in out and "--force" in out, f"edited copy: exit {code}: {out[-400:]}")
+    check("team tweak" in edited.read_text(encoding="utf-8"), "an edited copy was overwritten")
+    code, out = kit("install", str(d), "--force", cwd=t.base)
+    check(code == 0 and same(notes, "keeping-notes"), f"--force: exit {code}: {out[-300:]}")
+
+
+@scenario("MG10", "a removed skill installed from a commit between two releases is still known as unmodified")
+def migrate_between_releases(t: T):
+    d = t.repo("between")
+    code, out = run([sys.executable, old_kit(t, "2a54c6b") / "tools" / "install.py", d], t.base)
+    check(code == 0 and (d / ".agentkit/skills/writing-plans/SKILL.md").is_file(), f"fixture: exit {code}: {out[-300:]}")
+    code, out = kit("install", str(d), cwd=t.base)
+    check(code == 0 and "WARN keep" not in out, f"upgrade exit {code}: {out[-500:]}")
+    check(skills_in(d) == ALL_NOW, f"skills: {sorted(skills_in(d))}")
 
 
 @scenario("MG6", "a second upgrade run changes nothing")
@@ -1302,6 +1358,44 @@ def brief_warns_knowledge_over_20(t: T):
     t.write(d, {".agentkit.json": json.dumps({"notes": {"max_knowledge_facts": 30}})})
     code, out = kit("nt", "brief", cwd=d)
     check("WARN" not in out, f"the limit is configurable: {out[-300:]}")
+
+
+@scenario("NT1", "nt brief / tasks / sync read task notes only, not the plans next to them")
+def notes_skip_plan_files(t: T):
+    d = t.repo("nt1")
+    kit("nt", "init", cwd=d)
+    git(d, "switch", "-q", "-c", "feat/x")
+    kit("nt", "task", "--goal", "add x", "--plan", "one", cwd=d)
+    t.write(d, {"notes/tasks/feat--x.plan.md": "# Plan: add x\n", "x.py": "x = 1\n"})
+    t.commit(d)
+    git(d, "switch", "-q", "main")
+    code, out = kit("nt", "brief", cwd=d)
+    check(code == 0 and out.count(" · active · ") == 1, f"brief lists the plan as a task: {out}")
+    git(d, "merge", "-q", "--no-ff", "-m", "merge", "feat/x")
+    code, out = kit("nt", "sync", cwd=d)
+    check(code == 0 and "OK: 1 note(s) closed" in out, f"sync: exit {code}: {out}")
+    check(not (d / "notes/tasks/.md").exists(), "sync wrote a note without a branch")
+    t.write(d, {"notes/tasks/.md": "# Task: \n- branch: \n- status: active\n"})  # left behind by an older sync
+    code, out = kit("nt", "tasks", "--all", cwd=d)
+    check(out.count("feat/x") == 1 and "active" not in out, f"tasks: {out}")
+
+
+@scenario("NT2", "nt sync keeps the note of a branch that has no commits yet")
+def notes_sync_keeps_a_new_branch(t: T):
+    d = t.repo("nt2")
+    kit("nt", "init", cwd=d)
+    t.commit(d)
+    git(d, "switch", "-q", "-c", "feat/new")
+    kit("nt", "task", "--goal", "new", "--plan", "one", cwd=d)
+    code, out = kit("nt", "sync", cwd=d)
+    check(code == 0 and "OK: 0 note(s) closed" in out, f"a branch without commits was closed as merged: {out}")
+    t.write(d, {"x.py": "x = 1\n"})
+    t.commit(d)
+    git(d, "switch", "-q", "main")
+    git(d, "merge", "-q", "--ff-only", "feat/new")
+    kit("nt", "task", "--branch", "feat/new", "--check", "1", cwd=d)
+    code, out = kit("nt", "sync", cwd=d)
+    check(code == 0 and "OK: 1 note(s) closed" in out, f"a fast-forwarded branch with every step done: {out}")
 
 
 @scenario("KN3", "the real repo's seed knowledge.md follows the line format and the installer's header has no fact lines")

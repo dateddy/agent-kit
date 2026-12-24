@@ -15,8 +15,10 @@ import json
 import os
 import re
 import shutil
+import site
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 IS_NT = os.name == "nt"
@@ -233,10 +235,26 @@ def _pathext() -> list[str]:
     return [e.lower() for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e] if IS_NT else [""]
 
 
+PY_TOOLS = ("ruff", "pytest", "diff-cover")
+
+
+def script_dirs() -> list[str]:
+    """Where pip puts the commands of the interpreter that runs the kit. `pip install --user` (the default on Windows when
+    the install directory is read-only) uses a directory that is usually not on PATH."""
+    dirs = [sysconfig.get_path("scripts"), os.path.dirname(sys.executable)]
+    if site.ENABLE_USER_SITE:
+        scheme = "osx_framework_user" if sys.platform == "darwin" and sysconfig.get_config_var("PYTHONFRAMEWORK") else f"{os.name}_user"
+        dirs.append(sysconfig.get_path("scripts", scheme))
+    return [d for d in dict.fromkeys(dirs) if d]
+
+
 def resolve_exe(name: str) -> str | None:
-    """Path of a command. On Windows an extensionless script (a bash stub, `#!` on line 1) is found too."""
+    """Path of a command. On Windows an extensionless script (a bash stub, `#!` on line 1) is found too.
+    PATH comes first; ruff, pytest and diff-cover are then looked up next to the interpreter (script_dirs)."""
     exts = _pathext()
     dirs = [""] if (os.sep in name or "/" in name) else [d for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    if name in PY_TOOLS:
+        dirs += script_dirs()
     for d in dirs:
         base = os.path.join(d, name) if d else name
         cands = [base] if (not IS_NT or Path(base).suffix.lower() in exts) else [base + e for e in exts] + [base]

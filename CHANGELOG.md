@@ -17,6 +17,7 @@ Five skills become two. What a script or hook enforces no longer has a skill rep
 **Added**
 - `plan-hook.sh` (`--guards`, Claude Code): `pl check` runs on the plan before the user is asked to accept it, and the accepted plan is saved for `pl apply`. A plan without steps needs a `Lite: <reason>` line. Tested with hook-shaped JSON; not yet exercised in a live session.
 - `pl apply` refuses a protected branch when it takes the saved plan.
+- Guard: a recursive delete inside the repo asks first when the directory holds files git cannot bring back (an ignored `data/`, uncommitted work). Follows `guards.destructive`.
 - `verify.py` gained what only the old `vf` had: the `unittest` fallback when pytest is missing or broken, `NOTHING VERIFIED (exit 2)` when no lint, typecheck or test command ran (CLI only; hooks and `pre-push` do not block on it), and the `(affected only)` tag.
 
 **Changed**
@@ -28,6 +29,21 @@ Five skills become two. What a script or hook enforces no longer has a skill rep
 - `vf`: in a repository without Python files the ruff stage is a SKIP, not a PASS, so it no longer hides `NOTHING VERIFIED`.
 - The `.gitignore` rules for what `vf` writes (`.coverage`, `.agentkit/coverage.xml`, `.agentkit/scripts/__pycache__/`) are added by every install, not only with `--guards`.
 - `plan.py`, `verify.py`, `run.py`, `repomap.py` and `akcore.py` are installed to `.agentkit/scripts/` by every install, not only with `--guards`. Commit that folder.
+
+**Fixed** (found by running three tasks in a fresh repo and upgrading a clone of a real project on Windows)
+- `diff-cover`: a changed Python file that no test imports is missing from the coverage report, so it passed unseen. It now counts as uncovered. New files that are not committed yet are measured too.
+- `vf` found ruff, pytest and diff-cover only on `PATH`; it now also looks where `pip install --user` puts them. A user's own `--cov=…` in `pytest_args` is no longer overridden, and `--detect` recognises `python -m pytest`.
+- Guards ran for the Bash tool only, so the same command through the PowerShell tool was not checked. The hook now matches both; `install.py --guards` updates the matcher of an existing install.
+- Guard: `cd <other repo> && git commit` was judged by the branch of the first repository. Reading `core.hooksPath` is no longer blocked.
+- Scope: a plan can name its `Base:` branch; without it, a FAIL on a stacked branch says what to add.
+- `ruff-fix.sh` deleted an import whose use came with the next edit, and sorted imports as third-party while the project module did not exist yet.
+- `ruff-fix.sh` did nothing, without a word, in a project whose `verify.lint` is its own ruff command (`uv run ruff check .`); with `ruff_cmd` set it now runs. It no longer formats when `verify.format` is `false`.
+- `diff-cover` names a module no test imports on a passing row too: tested lines elsewhere in a big branch can keep the total above `fail_under`.
+- `nt`: plan files were listed as task notes, and `nt sync` closed a branch that had no commit yet.
+- Installer: without symlinks (Windows) the copies in `.claude/skills/` were never updated, so Claude Code kept loading the old skills. An untouched copy is refreshed; an edited one is kept with a WARN (exit 2).
+- Installer: a NOTE when `CLAUDE.md` still tells the agent to use a command or skill that is gone.
+- Installer: a removed skill installed from a commit between two releases was reported as modified.
+- Test suites no longer pick up a git repository above their temp folder.
 
 **Migration (0.5.0 -> 0.6.0)**: run `install.py` again with the flags you used before, then commit `.agentkit/scripts`.
 - A running task goes on: its plan, task note and decisions stay where they are. A plan still in the old `## 1.` format must be rewritten as `### Step 1:`.

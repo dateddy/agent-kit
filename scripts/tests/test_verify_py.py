@@ -6,6 +6,7 @@ exit codes from STUB_RUFF_RC / STUB_PYTEST_RC / STUB_DC_RC. The old bash tests (
 reference; these cover what is new: the python modes, the unified config and the deprecated keys.
 """
 
+import importlib.util
 import json
 import os
 import shutil
@@ -13,8 +14,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
+# the scratch directory may lie inside a repository (a stray ~/.git): git must not look above it
+os.environ["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(tempfile.gettempdir()))
 SCRIPTS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS))
 import akcore  # noqa: E402
@@ -68,7 +72,8 @@ class VerifyCase(unittest.TestCase):
     def setUp(self):
         self.repo = Path(tempfile.mkdtemp(prefix="repo-", dir=self.tmp))
         git(self.repo, "init", "-q", "-b", "main")
-        for k, v in (("user.name", "tester"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")):
+        for k, v in (("user.name", "tester"), ("user.email", "t@example.com"), ("commit.gpgsign", "false"),
+                     ("core.autocrlf", "false")):  # git() sees the developer's global config, run_v does not
             git(self.repo, "config", k, v)
         self.commit("README.md", "hello")
         self.log = self.tmp / f"{self.repo.name}.log"
@@ -89,6 +94,7 @@ class VerifyCase(unittest.TestCase):
 
     def run_v(self, *args, stdin="", env=None, cwd=None):
         e = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"], "STUB_LOG": str(self.log),
+             "PYTHONNOUSERSITE": "1",  # and no ruff / pytest / diff-cover from `pip install --user` either
              "PYTHONPATH": str(self.nomod), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, **(env or {})}
         p = subprocess.run([sys.executable, str(VERIFY), *args], cwd=cwd or self.repo, input=stdin, capture_output=True,
                            text=True, env=e, encoding="utf-8")
@@ -216,6 +222,52 @@ class EditModeTests(VerifyCase):
             self.assertEqual((rc, out, err), (0, "", ""), rel)
             self.assertEqual(f.read_text(encoding="utf-8"), ugly, f"{rel} was rewritten")
         self.assertEqual(self.calls(), "", "ruff was called")
+
+    def test_edit_follows_the_lint_and_format_settings(self):
+        (self.repo / "m.py").write_text("x=1\n", encoding="utf-8")
+        (self.bin / "my-ruff").write_bytes((self.bin / "ruff").read_bytes())
+        (self.bin / "my-ruff").chmod(0o755)
+        own, mine = {"lint": "uv run ruff check .", "format": "uv run ruff format --check ."}, {"ruff_cmd": "my-ruff"}
+        for cfg, want in (({**own, **mine}, ["ruff check", "ruff format"]),   # ruff_cmd names the ruff of these commands
+                          (own, []), ({**own, "ruff_cmd": "ruff"}, []),       # the value every 0.5.0 example had: says nothing
+                          ({"lint": "flake8", **mine}, []), ({**own, "format": False, **mine}, ["ruff check"]),
+                          ({"format": False}, ["ruff check"]), ({"lint": False}, ["ruff format"])):
+            with self.subTest(cfg=cfg):
+                self.cfg({"verify": cfg})
+                self.log.write_text("", encoding="utf-8")
+                rc, _, err = self.edit(self.repo / "m.py")
+                self.assertEqual(rc, 0, err)
+                self.assertEqual([" ".join(x.split()[:2]) for x in self.calls().splitlines()], want)
+
+    def test_edit_leaves_unused_and_unplaced_imports_to_vf(self):
+        def later(text):
+            (self.repo / "test_m.py").write_text(text, encoding="utf-8")
+            self.log.write_text("", encoding="utf-8")
+            self.assertEqual(self.edit(self.repo / "test_m.py")[0], 0)
+            return self.calls().split("--extend-unfixable ")[1].split()[0]
+
+        self.commit("src/__init__.py", "")
+        self.commit("src/there.py", "x = 1\n")
+        for text, want in (("import os\n", "F401"), ("from src.there import x\n", "F401"), ("import src.there\n", "F401"),
+                           ("from . import x\n", "F401"), ("from there import x\n", "F401"),  # src/ is a source root for ruff
+                           ("from src.not_yet import x\n", "F401,I001"), ("import surely_not_installed_xyz\n", "F401,I001"),
+                           ("def broken(:\n", "F401,I001")):
+            with self.subTest(text=text):
+                self.assertEqual(later(text), want)
+
+    def test_edit_reports_only_what_it_does_not_leave_to_vf(self):
+        stub = self.bin / "ruff-left"
+        stub.write_bytes(b'#!/usr/bin/env bash\n[ "$1" = check ] || exit 0\nprintf "%b" "$STUB_LEFT"\n[ -z "$STUB_LEFT" ]\n')
+        stub.chmod(0o755)
+        self.cfg({"verify": {"ruff_cmd": "ruff-left"}})
+        (self.repo / "m.py").write_text("import os\n", encoding="utf-8")
+        payload = json.dumps({"tool_input": {"file_path": str(self.repo / "m.py")}})
+        rc, _, err = self.run_v("--edit", stdin=payload, env={"STUB_LEFT": "m.py:1:8: F401 `os` imported but unused\\n"})
+        self.assertEqual((rc, err), (0, ""))
+        rc, _, err = self.run_v("--edit", stdin=payload, env={"STUB_LEFT": "m.py:1:8: F401 `os` unused\\nm.py:3:1: E501 too long\\n"})
+        self.assertEqual(rc, 2)
+        self.assertIn("E501", err)
+        self.assertNotIn("F401", err)
 
     def test_edit_without_file_is_a_noop(self):
         self.assertEqual(self.run_v("--edit", stdin='{"tool_input":{}}')[0], 0)
@@ -565,6 +617,209 @@ class ScopeTests(VerifyCase):
         rc, _, err = self.run_v("--stages", "scope")
         self.assertEqual(rc, 1)
         self.assertIn("Out-of-plan file: src/other.py. Log the reason in the decision log or revert.", err)
+
+
+    def stacked(self, base=""):
+        """feat/child on top of the unmerged feat/parent; the child's plan lists only its own file."""
+        self.commit(".gitignore", "/notes/tasks/\n")
+        self.branch("feat/parent")
+        self.commit("src/p.py")
+        self.branch("feat/child")
+        self.commit("src/a.py")
+        tasks = self.repo / "notes" / "tasks"
+        tasks.mkdir(parents=True)
+        (tasks / "feat--child.plan.md").write_text(PLAN.replace("Constraints: none\n", "Constraints: none\n" + base), encoding="utf-8")
+        (tasks / "feat--child.md").write_text("# Task: x\n\n## Plan\n- [ ] 1. Parse\n", encoding="utf-8")
+
+    def test_a_stacked_branch_is_told_about_base(self):
+        self.stacked()
+        rc, _, err = self.run_v("--stages", "scope")
+        self.assertEqual(rc, 1, err)
+        self.assertIn("Out-of-plan file: src/p.py", err)
+        self.assertIn("add the line `Base: feat/parent` under `# Plan:` in notes/tasks/feat--child.plan.md", err)
+
+    def test_base_line_compares_with_the_parent(self):
+        self.stacked("Base: `feat/parent`\n")
+        rc, _, err = self.run_v("--stages", "scope")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("compared with feat/parent", err)
+        self.commit("src/other.py")  # the child's own out-of-plan file is still found
+        rc, _, err = self.run_v("--stages", "scope")
+        self.assertEqual(rc, 1, err)
+        self.assertIn("Out-of-plan file: src/other.py", err)
+        self.assertNotIn("src/p.py", err)
+
+    def test_base_line_is_dropped_once_the_parent_is_merged_or_gone(self):
+        self.stacked("Base: feat/parent\n")
+        git(self.repo, "switch", "-q", "main")
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "merge", "feat/parent")
+        self.commit("src/later.py")
+        git(self.repo, "switch", "-q", "feat/child")
+        git(self.repo, "merge", "-q", "-m", "sync", "main")
+        for _ in range(2):  # with the merged parent, then without it
+            rc, _, err = self.run_v("--stages", "scope")
+            self.assertEqual(rc, 0, err)
+            subprocess.run(["git", "branch", "-D", "feat/parent"], cwd=self.repo, capture_output=True)
+
+    def test_an_ordinary_out_of_plan_file_gets_no_base_hint(self):
+        self.stacked("Base: feat/typo\n")
+        git(self.repo, "switch", "-q", "main")
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "merge", "feat/parent")
+        git(self.repo, "switch", "-q", "feat/child")
+        (self.repo / "loose.py").write_text("x = 1\n", encoding="utf-8")
+        rc, _, err = self.run_v("--stages", "scope")
+        self.assertEqual(rc, 1, err)
+        self.assertIn("Out-of-plan file: loose.py", err)
+        self.assertNotIn("Base:", err)
+
+
+class UncoveredFileTests(VerifyCase):
+    """A changed module that no test imports is missing from the coverage report; diff-cover must still count it."""
+
+    EXTRA = ".agentkit/logs/coverage-not-imported.xml"
+
+    def setUp(self):
+        super().setUp()
+        report = '<coverage><packages><package><classes><class filename=\\"tests/test_x.py\\"/></classes></package></packages></coverage>'
+        (self.bin / "pytest").write_bytes(("#!/usr/bin/env bash\n" + STUBS["pytest"].replace("<coverage/>", report)).encode("utf-8"))
+
+    def lines_for(self, *files, config=None, args=()):
+        self.branch()
+        for path, text in files:
+            self.commit(path, text)
+        for path, text in (config or {}).items():
+            (self.repo / path).write_text(text, encoding="utf-8")
+        rc, _, err = self.run_v(*args)
+        self.assertEqual(rc, 0, err)
+        if self.EXTRA not in self.calls():
+            return None
+        root = ET.parse(self.repo / self.EXTRA).getroot()
+        return {c.get("filename"): [int(x.get("number")) for x in c.iter("line")] for c in root.iter("class")}
+
+    def test_statements_of_a_module_nobody_imports(self):
+        text = '"""Doc."""\n\nimport os\n\n\ndef f(a):\n    """Doc."""\n    if a:\n        return os.name\n    return 2\n\n\n' \
+               'if __name__ == "__main__":  # pragma: no cover\n    f(1)\n'
+        self.assertEqual(self.lines_for(("src/new.py", text)), {"src/new.py": [3, 6, 8, 9, 10]})
+
+    def test_a_pass_still_names_the_module_nobody_imports(self):
+        self.branch()
+        self.commit("src/new.py", "x = 1\n")
+        rc, _, err = self.run_v()   # the stub diff-cover passes, as the real one does when the rest of a big diff is covered
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(err, r"(?m)^diff-cover +PASS +no test imports src/new\.py$")
+
+    def test_files_that_need_no_coverage_are_left_out(self):
+        self.assertIsNone(self.lines_for(("tests/test_a.py", "x = 1\n"), ("conftest.py", "x = 1\n"), ("src/__init__.py", ""),
+                                         (".agentkit/scripts/k.py", "x = 1\n"), ("doc.md", "x"), ("bad.py", "def (:\n")))
+
+    def test_the_coverage_config_of_the_project_wins(self):
+        for name, text in ((".coveragerc", "[run]\nsource = src\n"), ("setup.cfg", "[coverage:run]\nsource =\n    src\n"),
+                           ("pyproject.toml", '[tool.coverage.run]\nbranch = true\nsource = ["src"]\n\n[tool.x]\ny = 1\n'),
+                           ("pyproject.toml", '[tool.coverage.report]\nomit = [\n  "tools/*",\n]\n'),
+                           (".coveragerc", "[run]\nomit =\n    # one-off scripts\n    */tools/*\n")):
+            with self.subTest(name=name, text=text):
+                self.setUp()
+                self.assertIsNone(self.lines_for(("tools/a.py", "x = 1\n"), config={name: text}))
+        self.setUp()
+        got = self.lines_for(("tools/a.py", "x = 1\n"), ("src/b.py", "x = 1\n"), config={".coveragerc": "[run]\nomit = tools\n"})
+        self.assertEqual(list(got), ["src/b.py"])
+
+    def test_a_cov_path_in_pytest_args_stands_alone(self):
+        self.cfg({"verify": {"pytest_args": "--cov=src -q"}})
+        self.assertIsNone(self.lines_for(("tools/a.py", "x = 1\n")))
+        self.assertIn("pytest --cov-report=xml:.agentkit/coverage.xml --cov=src -q", self.calls())
+
+    def test_untracked_files_count_before_the_commit_but_not_in_a_push(self):
+        self.branch()
+        self.commit("src/a.py")
+        (self.repo / "src" / "new.py").write_text("x = 1\n", encoding="utf-8")
+        self.assertEqual(self.run_v()[0], 0)
+        self.assertIn("--include-untracked", self.calls())
+        self.assertIn("src/new.py", (self.repo / self.EXTRA).read_text(encoding="utf-8"))
+        self.log.write_text("", encoding="utf-8")
+        self.assertEqual(self.run_v("--push")[0], 0)
+        self.assertNotIn("--include-untracked", self.calls())
+        self.assertNotIn("src/new.py", (self.repo / self.EXTRA).read_text(encoding="utf-8"))
+
+    def test_an_old_diff_cover_without_the_untracked_flag_still_runs(self):
+        self.branch()
+        (self.repo / "new.py").write_text("x = 1\n", encoding="utf-8")
+        old = self.bin / "old-dc"
+        old.write_bytes(b'#!/usr/bin/env bash\nfor a in "$@"; do [ "$a" = --include-untracked ] && '
+                        b'{ echo "diff-cover: error: unrecognized arguments: --include-untracked"; exit 2; }; done\nexit 0\n')
+        old.chmod(0o755)
+        self.cfg({"verify": {"diff_cover_cmd": "old-dc"}})
+        rc, _, err = self.run_v()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("cannot see untracked files", err)
+
+
+REAL = all(importlib.util.find_spec(m) for m in ("pytest", "pytest_cov", "diff_cover")) and akcore.resolve_exe("ruff")
+
+
+@unittest.skipUnless(REAL, "needs ruff, pytest, pytest-cov and diff-cover")
+class RealToolTests(VerifyCase):
+    """The same with the real tools, which pip may have put outside PATH: the stubs cannot show how the tools behave."""
+
+    def env(self):
+        dirs = [Path(sys.executable).parent, Path(shutil.which("git")).parent, Path(akcore.resolve_exe("ruff")).parent]
+        return {**os.environ, "PATH": os.pathsep.join(map(str, dirs)), "GIT_CONFIG_GLOBAL": os.devnull}
+
+    def run_real(self, *args, stdin=""):
+        p = subprocess.run([sys.executable, str(VERIFY), *args], cwd=self.repo, input=stdin, capture_output=True, text=True,
+                           env=self.env(), encoding="utf-8")
+        return p.returncode, p.stderr
+
+    def write(self, path, text):
+        (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / path).write_bytes(text.encode("utf-8"))
+
+    def test_a_module_without_tests_fails_before_and_after_the_commit(self):
+        self.commit(".gitignore", "__pycache__/\n.coverage\n.agentkit/\n")
+        self.commit("conftest.py", "")
+        self.commit("src/__init__.py", "")
+        self.commit("src/a.py", "def f():\n    return 1\n")
+        self.commit("tests/test_a.py", "from src.a import f\n\n\ndef test_f():\n    assert f() == 1\n")
+        self.branch()
+        self.write("src/b.py", "def g(x):\n    if x:\n        return 1\n    return 2\n")
+        for _ in range(2):  # untracked, then committed
+            rc, err = self.run_real()
+            self.assertEqual(rc, 1, err)
+            self.assertIn("diff-cover  FAIL", err)
+            self.assertIn("No test imports: src/b.py", err)
+            git(self.repo, "add", "-A")
+            git(self.repo, "commit", "-q", "--allow-empty", "-m", "feat: b")
+        self.write("tests/test_b.py", "from src.b import g\n\n\ndef test_g():\n    assert [g(1), g(0)] == [1, 2]\n")
+        rc, err = self.run_real()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("diff-cover  PASS", err)
+
+    def test_a_test_written_before_its_module_keeps_its_imports(self):
+        self.commit("src/__init__.py", "")
+        text = "import pytest\n\nfrom src.b import g\n\n\ndef test_g():\n    with pytest.raises(ValueError):\n        g()\n"
+        self.write("ruff.toml", 'lint.extend-select = ["I"]\n')
+        self.write("tests/test_b.py", text)
+        payload = json.dumps({"tool_input": {"file_path": str(self.repo / "tests/test_b.py")}})
+        self.assertEqual(self.run_real("--edit", stdin=payload), (0, ""))
+        self.assertEqual((self.repo / "tests/test_b.py").read_text(encoding="utf-8"), text)
+        self.write("src/b.py", "def g():\n    raise ValueError\n")
+        rc, err = self.run_real("--stages", "lint")
+        self.assertEqual(rc, 0, err)
+
+    def test_an_import_added_before_its_use_stays_and_vf_still_reports_it(self):
+        self.write("m.py", "import os\n")
+        payload = json.dumps({"tool_input": {"file_path": str(self.repo / "m.py")}})
+        self.assertEqual(self.run_real("--edit", stdin=payload), (0, ""))
+        self.assertEqual((self.repo / "m.py").read_text(encoding="utf-8"), "import os\n")
+        rc, err = self.run_real("--stages", "lint")
+        self.assertEqual(rc, 1, err)
+        self.assertIn("F401", err)
+
+    def test_detect_finds_tools_that_are_not_on_path(self):
+        p = subprocess.run([sys.executable, str(VERIFY), "--detect"], cwd=self.repo, capture_output=True, text=True, encoding="utf-8",
+                           env=self.env())
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("not installed", p.stdout)
 
 
 class IntegrityTests(VerifyCase):

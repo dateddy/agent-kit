@@ -10,6 +10,8 @@ import sys
 import tempfile
 import unittest
 
+# the scratch directory may lie inside a repository (a stray ~/.git): git must not look above it
+os.environ["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(tempfile.gettempdir()))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import guard  # noqa: E402
 
@@ -558,6 +560,10 @@ class Rules1bTests(unittest.TestCase):
     def test_hooks_path_table(self):
         self.kinds(["git -c core.hooksPath=/x status", "git -c CORE.HOOKSPATH=/x commit -m x", "git -c core.hookspath= status",
                     "git config core.hooksPath x", "git config --global core.hooksPath x", "git config CORE.hookspath x"], "block")
+        self.kinds(["git config set core.hooksPath x", 'git config core.hooksPath ""',
+                    "git config --local --add core.hooksPath x", "git config -f x core.hooksPath y"], "block")
+        self.kinds(["git config core.hooksPath", "git config --global core.hooksPath", "git config get core.hooksPath",
+                    "git config --type path core.hooksPath", "git config unset core.hooksPath", "git config core.hooksPath; ls"], "allow")   # reading the value
         self.kinds(["git config --get core.hooksPath", "git config --list", "git config --unset core.hooksPath",
                     "git -c user.name=x status", "git config user.name x"], "allow")
 
@@ -653,6 +659,147 @@ class Rules1bTests(unittest.TestCase):
         rc, out, err = run(True)
         self.assertEqual((rc, out), (1, b""))
         self.assertTrue(err.startswith(b"BLOCK (AGENTKIT_HEADLESS=1: no user to ask): "), err)
+
+
+class OtherRepoTests(unittest.TestCase):
+    """`cd` into another repository: git commands there are judged on that repository's branch."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmpdir = tempfile.TemporaryDirectory()
+        cls.dirs = {}
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+        for name, branch in (("on_main", "main"), ("on_feat", "feat/x")):
+            d = os.path.join(os.path.realpath(cls.tmpdir.name), name)
+            os.makedirs(os.path.join(d, "sub"))
+            subprocess.run(["git", "init", "-q", "-b", branch, d], check=True, env=env)
+            cls.dirs[name] = d.replace("\\", "/")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmpdir.cleanup()
+
+    def kind(self, cmd, start, branch, ps=False):
+        j = guard.Judge(guard.Config(), branch, self.dirs[start])
+        j.scan(cmd, 0, ps)
+        return j.decision().kind
+
+    def test_cd_to_another_repo_moves_the_branch(self):
+        for ps in (False, True):
+            with self.subTest(ps=ps):
+                self.assertEqual(self.kind("cd ../on_feat; git commit -m x", "on_main", "main", ps), "allow")
+                self.assertEqual(self.kind("cd ../on_main; git commit -m x", "on_feat", "feat/x", ps), "ask")
+                self.assertEqual(self.kind("cd ../on_main; git merge x", "on_feat", "feat/x", ps), "block")
+                self.assertEqual(self.kind("git -C ../on_main merge x", "on_feat", "feat/x", ps), "block")
+                self.assertEqual(self.kind("cd sub; git -C ../../on_main merge x", "on_feat", "feat/x", ps), "block")
+
+    def test_cd_inside_the_repo_keeps_a_switch_of_the_same_line(self):
+        self.assertEqual(self.kind("git switch -c feat/new && cd sub && git commit -m x", "on_main", "main"), "allow")
+        self.assertEqual(self.kind("git switch main && cd sub && git merge x", "on_feat", "feat/x"), "block")
+
+    def test_the_hook_takes_the_branch_from_its_cwd(self):
+        payload = json.dumps({"tool_input": {"command": "git merge x"}, "cwd": self.dirs["on_main"]}).encode()
+        p = subprocess.run([sys.executable, GUARD, "bash"], input=payload, capture_output=True, cwd=self.dirs["on_feat"])
+        self.assertEqual(p.returncode, 2, p.stderr)
+
+
+class PowerShellTests(unittest.TestCase):
+    """The PowerShell tool of Claude Code on Windows: the same rules, read with PowerShell's syntax."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmpdir = tempfile.TemporaryDirectory()
+        cls.repo = os.path.join(os.path.realpath(cls.tmpdir.name), "repo")
+        os.makedirs(os.path.join(cls.repo, "sub"))
+        subprocess.run(["git", "init", "-q", "-b", "main", cls.repo], check=True, capture_output=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmpdir.cleanup()
+
+    def judge(self, cmd, branch="feat", ps=True, data=None):
+        j = guard.Judge(guard.Config({"fs": {"allow_write": []}} if data is None else data), branch, self.repo)
+        j.scan(cmd, 0, ps)
+        return j.decision()
+
+    def kinds(self, cmds, want, **kw):
+        for cmd in cmds:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.judge(cmd, **kw).kind, want, self.judge(cmd, **kw))
+
+    def test_lex_ps_table(self):
+        w = lambda *a: [("word", x) for x in a]  # noqa: E731
+        for text, want in (
+            ("a C:\\x\\y", w("a", "C:\\x\\y")),
+            ("a 'it''s' \"q`\"q\" b`;c", w("a", "it's", 'q"q', "b;c")),
+            ("a `\n  b", w("a", "b")),
+            ("a 1, 2,3", w("a", "1", "2", "3")),
+            ("a # note; b\nc", w("a") + [("op", "\n")] + w("c")),
+            ("a <# x; y #> b", w("a", "b")),
+            ("if ($?) { b }", w("if") + [("op", "(")] + w("$?") + [("op", ")"), ("op", "{")] + w("b") + [("op", "}")]),
+            ("a @'\nline; 1\nit's\n'@ b", w("a", "line; 1\nit's", "b")),
+            ("a 2>&1 | b", w("a") + [("dup", "2>&1"), ("op", "|")] + w("b")),
+            ("a 2>$null *>> f", w("a") + [("redir", "2>")] + w("$null") + [("redir", "*>>")] + w("f")),
+            ("& 'C:\\p q\\git.exe' push", [("op", "&")] + w("C:\\p q\\git.exe", "push")),
+            ("${env:X}\\a", w("$env:X\\a")),
+            ("a 'open", w("a", "open")), ("a @'open", w("a", "open")),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(guard.lex_ps(text), want)
+
+    def test_git_rules(self):
+        self.kinds(["git merge x", "git status; git merge x", "if ($?) { git merge x }", "$out = git merge x", "$out=git merge x",
+                    "[string]$o = git merge x", "& git merge x", "& 'C:\\Program Files\\Git\\bin\\git.exe' merge x", "git push --force origin main",
+                    "git switch feat; git switch main; git merge x", "try { git merge x } catch { }", "git `\n merge x",
+                    "git config core.hooksPath x", "git commit --no-verify -m x", "python .agentkit\\scripts\\verify.py | Select-Object -Last 3",
+                    "python .agentkit/scripts/verify.py 2>&1 | Out-String"], "block", branch="main")
+        self.kinds(["git commit -m x", "git reset --hard", "git push", "git switch feat; git reset --hard"], "ask", branch="main")
+        self.kinds(["git merge --no-ff x", "git status", "git log --oneline | Select-Object -First 5", "git config core.hooksPath",
+                    "python .agentkit/scripts/verify.py; $LASTEXITCODE", "git switch -c feat/x; git commit -m @'\nfix: git merge x\n\ngit reset --hard\n'@",
+                    "Write-Output 'git merge x'", "# git merge x"], "allow", branch="main")
+
+    def test_writes_outside_the_repo(self):
+        self.kinds(["Remove-Item -Recurse -Force ..\\x", "rm ..\\x", "del C:\\x\\y" if os.name == "nt" else "del /x/y",   # C:\\ is a drive on Windows only
+                    "Remove-Item -LiteralPath:..\\x", "ri a, ..\\x",
+                    "Set-Content -Path ..\\x -Value a", "'a' | Out-File ..\\x -Encoding utf8", "Add-Content ..\\x a", "New-Item -ItemType File ..\\x",
+                    "Copy-Item a ..\\x", "Copy-Item -Path a -Destination ..\\x", "cp -Path a ..\\x", "Move-Item ..\\x a", "mv a -Dest ..\\x",
+                    "echo a > ..\\x", "echo a >> ..\\x", "cd ..; rm x", "Set-Location -Path ..; Remove-Item x", "Rename-Item ..\\x y",
+                    "Get-ChildItem | ForEach-Object { Remove-Item ..\\x }", "powershell -NoProfile -Command \"Remove-Item ..\\x\"",
+                    "cmd /c \"rmdir /s /q ..\\x\"", "bash -c 'rm -rf ../x'", "iex 'rm ..\\x'", "rm $env:AK_TEST_DIR\\x"], "ask")
+        self.kinds(["Remove-Item -Recurse -Force build", "rm .\\sub\\x", "Set-Content -Path sub\\x -Value ..\\y", "Get-Content ..\\x", "Copy-Item ..\\x .",
+                    "Copy-Item ..\\x -Destination sub", "python x.py 2>$null", "python x.py 2>&1 > $null", "echo a > sub\\x", "cd sub; rm ..\\x",
+                    "New-Item -ItemType Directory -Force sub\\y", "Get-ChildItem ..", "cmd /c \"rmdir /s /q build\"", "Set-Content $path a",
+                    "$x = @{ a = 1 }; $x.a", "Get-Process | Where-Object { $_.Name -eq 'x' }", ""], "allow")
+
+    def setUp(self):
+        os.environ["AK_TEST_DIR"] = os.path.dirname(self.repo)
+
+    def test_unresolved_targets_ask_only_when_destructive(self):
+        self.kinds(["Remove-Item $dir -Recurse", "rm \"$dir\\x\"", "Remove-Item (Join-Path $a b)",
+                    "Get-ChildItem *.pyc | Remove-Item -Force", "popd; rm x", "mv a $b", "echo a > $f"], "ask")
+        self.kinds(["Out-File $f", "New-Item $d", "Copy-Item a $b"], "allow")
+
+    def test_protected_files(self):
+        self.kinds(["Get-Content .env", "gc .\\sub\\.env", "Get-Content -Path:.env", "type ~\\.ssh\\id_rsa", "cat $HOME\\.ssh\\id_rsa",
+                    "Get-Content \"$env:AK_TEST_DIR\\server.pem\"", "[IO.File]::ReadAllText('.env')", "$s = Get-Content .env -Raw"], "block", data={})
+        self.kinds(["Get-Content .env.example", "Get-Content README.md", "$env:PATH", "$env:FOO = 'x'"], "allow", data={})
+
+    def test_windows_shells_are_followed_from_bash_too(self):
+        self.kinds(["powershell -Command 'git merge x'", "pwsh -c 'git merge x'", "cmd //c 'git merge x'", "powershell.exe -NoProfile -Command git merge x"],
+                   "block", ps=False, branch="main")
+        self.kinds(["cmd //c 'rmdir /s /q build'", "powershell -File x.ps1", "cmd //c dir"], "allow", ps=False, branch="main")
+
+    def test_hook_reads_the_tool_name(self):
+        def hook(tool, command):
+            payload = {"tool_name": tool, "tool_input": {"command": command}, "cwd": self.repo}
+            p = subprocess.run([sys.executable, GUARD, "bash"], input=json.dumps(payload).encode(), capture_output=True, cwd=self.repo)
+            return p.returncode, p.stdout, p.stderr
+        rc, out, err = hook("PowerShell", "if ($?) { git merge x }")
+        self.assertEqual((rc, out), (2, b""), err)
+        rc, out, err = hook("PowerShell", "Remove-Item C:\\agentkit-zz\\x" if os.name == "nt" else "Remove-Item /agentkit-zz/x")
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "ask")
+        self.assertIn("agentkit-zz/x", json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertEqual(hook("PowerShell", "Get-ChildItem"), (0, b"", b""))
 
 
 class BranchGoneTests(unittest.TestCase):
@@ -1091,6 +1238,38 @@ class BashFsTests(unittest.TestCase):
         for cmd in cmds:
             with self.subTest(cmd=cmd):
                 self.assertEqual(self.judge(cmd, data, cwd).kind, want)
+
+    def test_recursive_delete_of_what_git_cannot_restore(self):
+        repo = os.path.join(self.tmp, "lost")
+        def put(rel, text="x"):
+            os.makedirs(os.path.dirname(os.path.join(repo, rel)), exist_ok=True)
+            with open(os.path.join(repo, rel), "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+        for rel in ("src/a.py", "docs/a.md", "docs/__pycache__/a.pyc", "data/raw/big.csv", "new/n.py", ".venv/x", "build/x", "sub mod/.git/HEAD"):
+            put(rel)
+        put(".gitignore", "/data/\n__pycache__/\n.venv/\nbuild/\nsub*/\n")
+        os.makedirs(os.path.join(repo, "empty"))
+        run = lambda *a: subprocess.run(["git", *a], cwd=repo, env=self.env, check=True, capture_output=True)  # noqa: E731
+        run("init", "-q")
+        run("add", "src", "docs", ".gitignore")
+        run("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x")
+        put("src/a.py", "edited")
+        asks = ["rm -rf data", "rm -r ./data/", "rm -fR data/raw", "rm --recursive data", "rm -rf docs data", "cd data && rm -rf raw", "rm -rf d*",
+                "rm -rf new", "rm -rf src", "rm -rf .", "rm -rf ./*", "rm -rf 'sub mod'", "bash -c 'rm -rf data'", "powershell -Command \"rd data\"",
+                "cmd /c \"rmdir /s /q data\""]
+        fine = ["rm -rf docs", "rm -rf .venv build docs/__pycache__", "rm -rf empty missing", "rm data/raw/big.csv", "rmdir empty", "ls -r data",
+                "cd docs && rm -rf __pycache__"]
+        self.kinds(asks, "ask", cwd=repo)
+        self.kinds(fine, "allow", cwd=repo)
+        for cmd, want in (("Remove-Item -Recurse -Force data", "ask"), ("ri .\\data -r", "ask"), ("rm data", "ask"), ("Remove-Item -Path new", "ask"),
+                          ("Remove-Item -Recurse docs", "allow"), ("Remove-Item -Recurse .venv, build", "allow"), ("Remove-Item data\\raw\\big.csv", "allow")):
+            with self.subTest(ps=cmd):
+                j = guard.Judge(guard.Config(self.NO_ALLOW), "feat", repo)
+                j.scan(cmd, 0, ps=True)
+                self.assertEqual(j.decision().kind, want)
+        self.assertIn("data/ (ignored by git)", self.judge("rm -rf data", cwd=repo).message)
+        self.kinds(["rm -rf data"], "block", data={"guards": {"destructive": "block"}}, cwd=repo)
+        self.kinds(["rm -rf data"], "allow", data={"guards": {"destructive": "allow"}}, cwd=repo)
 
     def test_write_targets_table(self):
         table = [

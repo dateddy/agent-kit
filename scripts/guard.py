@@ -2,6 +2,7 @@
 """guard.py - the logic behind the agent-kit guards. Stdlib only, Python 3.9+.
 
   guard.py bash [COMMAND...]     judge a shell command (git rules); no arguments = Claude Code PreToolUse JSON on stdin
+                                 (tool_name "PowerShell": the command is read as PowerShell)
   guard.py edit [PATH]           judge a file edit (writes outside the repo); no argument = PreToolUse JSON on stdin
 
 Exit-code convention: see scripts/guard-git.sh (hook mode: 0 allow/ask, 2 BLOCK; argument mode: 0 allow/ask, 1 BLOCK).
@@ -9,6 +10,8 @@ stdout carries nothing but the "ask" JSON; every other message goes to stderr.
 """
 from __future__ import annotations
 
+import fnmatch
+import glob
 import json
 import os
 import re
@@ -113,6 +116,95 @@ def lex(s: str) -> list[Tok]:
     return toks
 
 
+def lex_ps(s: str) -> list[Tok]:
+    """Tokens of a PowerShell command line, same kinds as lex(). The backslash is an ordinary character and the backtick
+    escapes; a comma separates words like a space does; braces separate commands; here-strings are one word; comments go."""
+    toks: list[Tok] = []
+    cur: list[str] = []
+    have = False
+    i, n = 0, len(s)
+
+    def flush() -> None:
+        nonlocal cur, have
+        if have:
+            toks.append(("word", "".join(cur)))
+        cur, have = [], False
+
+    while i < n:
+        c, nxt = s[i], s[i + 1:i + 2]
+        if c == "`":
+            if nxt == "\n":  # line continuation
+                flush()
+            elif nxt:
+                cur.append(nxt)
+                have = True
+            i += 2
+        elif c == "@" and nxt in ("'", '"') and nxt and not have:
+            start = s.find("\n", i)
+            end = s.find("\n" + nxt + "@", i)
+            if start == -1 or end == -1:
+                i += 1
+                continue
+            toks.append(("word", s[start + 1:end]))
+            i = end + 3
+        elif c in "'\"":
+            have = True
+            i += 1
+            while i < n:
+                if s[i] == c:
+                    if s[i + 1:i + 2] != c:  # a doubled quote is a quote
+                        break
+                    i += 1
+                elif s[i] == "`" and c == '"' and i + 1 < n:
+                    i += 1
+                cur.append(s[i])
+                i += 1
+            i += 1
+        elif c == "#" and not have:
+            end = s.find("\n", i)
+            i = n if end == -1 else end
+        elif c == "<" and nxt == "#":
+            end = s.find("#>", i)
+            i = n if end == -1 else end + 2
+        elif c == "$" and nxt == "{":
+            end = s.find("}", i)
+            end = n - 1 if end == -1 else end
+            cur.append("$" + s[i + 2:end])
+            have = True
+            i = end + 1
+        elif c in " \t\r,":
+            flush()
+            i += 1
+        elif c == ">":
+            fd = "".join(cur) if have and ("".join(cur).isdigit() or cur == ["*"]) else ""
+            if fd:
+                cur, have = [], False
+            else:
+                flush()
+            m = re.match(r">&\d", s[i:])
+            if m:
+                toks.append(("dup", fd + m.group(0)))
+                i += 3
+            else:
+                op = ">>" if nxt == ">" else ">"
+                toks.append(("redir", fd + op))
+                i += len(op)
+        elif c in "&|":
+            flush()
+            toks.append(("op", c + c if nxt == c else c))
+            i += 2 if nxt == c else 1
+        elif c in ";\n(){}":
+            flush()
+            toks.append(("op", c))
+            i += 1
+        else:
+            cur.append(c)
+            have = True
+            i += 1
+    flush()
+    return toks
+
+
 def tokenize(s: str) -> list[str]:
     """Quote-aware words of s, with SEP between commands (&& || ; | & newline ( ) and backtick).
 
@@ -127,8 +219,9 @@ def tokenize(s: str) -> list[str]:
     return out
 
 
-def seg_ops(s: str) -> list[tuple[list[str], list[tuple[str, str]], str]]:
+def seg_ops(s: str, ps: bool = False) -> list[tuple[list[str], list[tuple[str, str]], str]]:
     """Segments of s as (words, redirects [(op, target)], operator that ends the segment, "" for the last).
+    ps: s is PowerShell.
 
     Output redirects leave `words` and become (op, target); an input redirect's target stays a word. Empty segments are dropped.
     """
@@ -146,7 +239,7 @@ def seg_ops(s: str) -> list[tuple[list[str], list[tuple[str, str]], str]]:
             out.append((words, redirs, op))
         words, redirs = [], []
 
-    for kind, text in lex(s):
+    for kind, text in lex_ps(s) if ps else lex(s):
         if kind == "op":
             close(text)
         elif kind == "redir":
@@ -397,6 +490,7 @@ class Judge:
         self.cwd = self.cwd0
         self.cwd_known = True
         self._repo: Optional[RepoInfo] = None
+        self._branch_dir = self.cwd0  # the directory whose repository self.branch belongs to
         self._rules: Optional[FsRules] = None
         self.first_block: Optional[Decision] = None
         self.first_ask: Optional[Decision] = None
@@ -420,10 +514,31 @@ class Judge:
     def rule_push(self, b: str, args: list[str]) -> None:
         self.record(guard_push(self.cfg, b, args))
 
-    def scan(self, cmd: str, depth: int) -> None:
-        """Judge every git command in cmd, in order."""
-        for words, redirs, op in seg_ops(cmd):
-            self.check_segment(depth, words, op, redirs)
+    def scan(self, cmd: str, depth: int, ps: bool = False) -> None:
+        """Judge every command in cmd, in order; ps: cmd is PowerShell."""
+        for words, redirs, op in seg_ops(cmd, ps):
+            if ps:
+                words = ps_command([self.ps_expand(w) for w in words])
+                redirs = [(o, self.ps_expand(t)) for o, t in redirs]
+            self.check_segment(depth, words, op, redirs, ps)
+
+    def ps_expand(self, word: str) -> str:
+        """word with $env:NAME, $HOME and $PWD replaced where the guard knows the value."""
+        def value(m: "re.Match[str]") -> str:
+            if m[1]:
+                return os.environ.get(m[1], m[0])
+            if m[2].lower() == "home":
+                return home_dir()
+            return self.cwd if self.cwd_known else m[0]
+        return re.sub(r"\$(?:env:(\w+)|(home|pwd)\b)", value, word, flags=re.I)
+
+    def repo_branch(self) -> str:
+        """The branch git commands are judged on: self.branch, looked up again when a `cd` went to another repository."""
+        if self.cwd_known and self.cwd != self._branch_dir and os.path.isdir(self.cwd):
+            if RepoInfo(self.cwd).top != RepoInfo(self._branch_dir).top:
+                self.branch = current_branch(self.cwd)
+            self._branch_dir = self.cwd
+        return self.branch
 
     def track_switch(self, sub: str, args: list[str]) -> None:
         """Move self.branch the way `git switch/checkout <args>` would."""
@@ -485,6 +600,20 @@ class Judge:
             return
         self.record(write_decision(resolve_path(target, self.cwd), self.repo(), self.cfg, self.rules()))
 
+    def check_lost(self, target: str, label: str) -> None:
+        """A directory of the repo deleted with everything in it: ask when git could not bring all of it back."""
+        if not target or _has_variable(target) or not (self.cwd_known or _anchored(target)) or destructive_policy(self.cfg) == "allow":
+            return   # an unresolved target has been asked about in check_target
+        full = os.path.join(self.cwd, _expand(target)).rstrip("/\\")
+        lost: list[str] = []
+        for p in sorted(glob.glob(full)) if any(c in target for c in _GLOB_CHARS) and not os.path.lexists(full) else [full]:
+            path = resolve_path(p, self.cwd)
+            if os.path.lexists(p) and not os.path.islink(p) and self.repo().common and self.repo().in_repo(path):
+                lost += [x for x in unrecoverable(path) if x not in lost]
+        if lost:
+            more = f" (+{len(lost) - 3} more)" if len(lost) > 3 else ""
+            self.record(_destructive(self.cfg, label, f"git cannot bring back {', '.join(lost[:3])}{more}"))
+
     def check_reads(self, words: list[str]) -> None:
         """Any word that resolves to a path matching fs.deny_read (and not fs.allow_read) is blocked."""
         for word in words:
@@ -511,28 +640,63 @@ class Judge:
             return
         for t, destructive in write_targets(prog, w[i + 1:]):
             self.check_target(t, prog, destructive)
+            if prog == "rm" and any(a == "--recursive" or re.fullmatch(r"-[A-Za-z]*[rR][A-Za-z]*", a) for a in w[i + 1:]):
+                self.check_lost(t, "rm -r")
         if op == "`" and prog in _DESTRUCTIVE_PROGS:  # the lexer cuts a command at a backtick: what follows is not seen
             self.record(_destructive(self.cfg, prog, "a command substitution (`...`) may supply its target, which the guard cannot resolve"))
         self.check_reads(w[i:] + [t for _, t in redirs])
 
-    def check_redirects(self, redirs: list[tuple[str, str]]) -> None:
-        for op, target in redirs:
-            self.check_target(target, f"redirect {op}", destructive=op not in (">>", "2>>", "&>>"))
+    def check_fs_ps(self, words: list[str], redirs: list[tuple[str, str]], op: str = "") -> None:
+        """check_fs for PowerShell: cmdlets and their aliases, paths with backslashes."""
+        w = [x.replace("\\", "/") for x in words]
+        prog = _base(w[0])
+        if prog in _PS_CD:
+            self.do_cd([x for x in w[1:] if not x.startswith("-")])
+            return
+        if prog in ("popd", "pop-location"):
+            self.cwd_known = False
+            return
+        targets = ps_write_targets(prog, w[1:])
+        for t, destructive in targets:
+            self.check_target(t, prog, destructive)
+            if prog in _PS_REMOVE and (any(re.match(r"-r(e|$)", a.lower()) for a in w[1:]) or os.path.isdir(os.path.join(self.cwd, _expand(t)))):
+                self.check_lost(t, prog)
+        if _PS_WRITES.get(prog, ("", False))[1] and (op == "(" or not targets):  # Remove-Item (expr); ... | Remove-Item
+            self.record(_destructive(self.cfg, prog, "its target comes from an expression or a pipeline, which the guard cannot resolve"))
+        colon = [x.split(":", 1)[1] for x in w if x.startswith("-") and ":" in x]  # -Path:file
+        self.check_reads(w + colon + [t.replace("\\", "/") for _, t in redirs])
 
-    def check_segment(self, depth: int, words: list[str], op: str = "", redirs: Optional[list[tuple[str, str]]] = None) -> None:
-        """Judge one command; op is the operator that ends it (| |& && ; ...), "" for the last one."""
+    def check_redirects(self, redirs: list[tuple[str, str]], ps: bool = False) -> None:
+        for op, target in redirs:
+            if ps:
+                if target.lower() in ("$null", "nul"):
+                    continue
+                target = target.replace("\\", "/")
+            self.check_target(target, f"redirect {op}", destructive=not op.endswith(">>"))
+
+    def check_segment(self, depth: int, words: list[str], op: str = "", redirs: Optional[list[tuple[str, str]]] = None,
+                      ps: bool = False) -> None:
+        """Judge one command; op is the operator that ends it (| |& && ; ...), "" for the last one; ps: it is PowerShell."""
         w = words
         i = 0
-        while i < len(w) and (_ENV_ASSIGN.match(w[i]) or w[i] in _SKIP_WORDS):
+        while not ps and i < len(w) and (_ENV_ASSIGN.match(w[i]) or w[i] in _SKIP_WORDS):
             i += 1
         if redirs:
-            self.check_redirects(redirs)
+            self.check_redirects(redirs, ps)
         if i >= len(w):
             return
-        self.check_fs(w, i, redirs or [], op)
-        prog = w[i].rsplit("/", 1)[-1]
+        if ps:
+            self.check_fs_ps(w, redirs or [], op)
+        else:
+            self.check_fs(w, i, redirs or [], op)
+        prog = _base(w[i]) if ps else w[i].rsplit("/", 1)[-1]
         if op in ("|", "|&") and is_verify_command(w[i:]):
             self.record(guard_verify_pipe())
+        inner = windows_shell_command(w[i:])
+        if inner:
+            if depth < MAX_DEPTH:
+                self.scan(inner, depth + 1, ps=True)
+            return
         if prog in _SHELLS:
             for j in range(i + 1, len(w)):
                 if (w[j] == "-c" or _SHELL_C_FLAG.fullmatch(w[j])) and j + 1 < len(w) and depth < MAX_DEPTH:
@@ -562,7 +726,7 @@ class Judge:
         if i >= len(w):
             return
         sub, args = w[i], w[i + 1:]
-        b = self.branch if not git_dir else current_branch(git_dir)
+        b = self.repo_branch() if not git_dir else current_branch(resolve_path(git_dir, self.cwd) if self.cwd_known else git_dir)
         if hooks_override:
             self.record(_block(f"BLOCK: 'git -c {hooks_override}' redirects the git hooks. Do not bypass the hooks."))
         if sub in ("switch", "checkout"):
@@ -733,8 +897,11 @@ def guard_hooks_bypass(sub: str, args: list[str]) -> Decision:
     flags, operands, _ = parse_opts(args)
     if "--no-verify" in flags or (sub == "commit" and "-n" in flags):
         return _block(f"BLOCK: 'git {sub}' skips the git hooks (--no-verify / -n). Fix what the hook reports instead of bypassing it.")
-    if sub == "config" and not set(flags) & _CONFIG_READ and any(a.lower().split("=", 1)[0] == "core.hookspath" for a in operands):
-        return _block("BLOCK: 'git config core.hooksPath' redirects the git hooks. Do not bypass the hooks.")
+    if sub == "config" and not set(flags) & _CONFIG_READ:
+        at = next((k for k, a in enumerate(operands) if a.lower().split("=", 1)[0] == "core.hookspath"), -1)
+        # `git config <key>` and `git config get <key>` print the value; a word after the key is a new value
+        if at >= 0 and operands[0] != "unset" and (at + 1 < len(operands) or "=" in operands[at] or operands[0] == "set"):
+            return _block("BLOCK: 'git config core.hooksPath' redirects the git hooks. Do not bypass the hooks.")
     return ALLOW
 
 
@@ -967,6 +1134,89 @@ def write_targets(prog: str, args: list[str]) -> list[tuple[str, bool]]:
     return []
 
 
+# ---------------------------------------------------------------- PowerShell
+_PS_CD = frozenset(("cd", "chdir", "sl", "set-location", "pushd", "push-location"))
+_PS_KEYWORDS = frozenset(("return", "throw", "try", "else", "do", "finally", "begin", "process", "end", "."))
+_PS_ASSIGN = re.compile(r"^(?:\[[\w.\[\]]+\])?\$[\w:.]+\s*[-+*/]?=(.*)$", re.S)
+# cmdlet and aliases -> (which arguments are written, destructive); destructive: an unresolved path is asked about
+_PS_WRITES: dict[str, tuple[str, bool]] = {
+    **dict.fromkeys(("remove-item", "ri", "rm", "rmdir", "rd", "del", "erase", "clear-content", "clc",
+                     "move-item", "mi", "mv", "move"), ("all", True)),
+    **dict.fromkeys(("rename-item", "rni", "ren"), ("first", True)),
+    **dict.fromkeys(("copy-item", "cpi", "cp", "copy"), ("dest", False)),
+    **dict.fromkeys(("set-content", "sc", "add-content", "ac", "out-file", "tee-object", "tee", "new-item", "ni", "mkdir", "md",
+                     "export-csv", "epcsv", "export-clixml"), ("first", False)),
+}
+_PS_REMOVE = frozenset(("remove-item", "ri", "rm", "rmdir", "rd", "del", "erase"))
+_PS_PATH_PARAMS = ("path", "literalpath", "pspath", "filepath")
+_PS_VALUE_PARAMS = ("value", "encoding", "itemtype", "type", "filter", "include", "exclude", "erroraction", "ea", "name", "newname",
+                    "stream", "credential", "width", "delimiter", "inputobject", "variable", "target", "tosession", "fromsession")
+
+
+def ps_command(words: list[str]) -> list[str]:
+    """words without what may stand before a PowerShell command: `$x =`, `return`, `try`, `.` ..."""
+    while words:
+        m = _PS_ASSIGN.match(words[0])
+        if m:
+            words = ([m[1]] if m[1] else []) + words[1:]
+        elif len(words) > 1 and words[0].startswith(("$", "[")) and words[1] in ("=", "+="):
+            words = words[2:]
+        elif words[0].lower() in _PS_KEYWORDS:
+            words = words[1:]
+        else:
+            break
+    return words
+
+
+def ps_write_targets(prog: str, args: list[str]) -> list[tuple[str, bool]]:
+    """write_targets for PowerShell: (path, destructive) for each path that `prog` writes or deletes."""
+    if prog not in _PS_WRITES:
+        return write_targets(prog, args)  # sed, touch, ... from Git for Windows
+    which, destructive = _PS_WRITES[prog]
+    pos: list[str] = []
+    path = dest = ""
+    k = 0
+    while k < len(args):
+        a = args[k]
+        k += 1
+        if not a.startswith("-") or len(a) == 1:
+            pos.append(a)
+            continue
+        name, colon, val = a[1:].partition(":")
+        name = name.lower()
+        is_path = len(name) > 1 and any(p.startswith(name) for p in _PS_PATH_PARAMS) or name == "lp"
+        is_dest = len(name) > 1 and "destination".startswith(name)
+        if not (is_path or is_dest or name in _PS_VALUE_PARAMS):  # a switch, or unknown: the next word may be a path
+            continue
+        if not colon:
+            val = args[k] if k < len(args) else ""
+            k += 1
+        if is_path:
+            path = val
+        elif is_dest:
+            dest = val
+    if which == "all":
+        found = [path, dest, *pos]
+    elif which == "dest":
+        found = [dest or (pos[0:1] if path else pos[1:2] or [""])[0]] if dest or pos else []
+    else:
+        found = [path or (pos[0] if pos else "")]
+    return [(t, destructive) for t in found if t]
+
+
+def windows_shell_command(words: list[str]) -> str:
+    """The command line inside `powershell -Command ...`, `pwsh -c ...`, `cmd /c ...` or `iex ...`, else ""."""
+    prog, args = _base(words[0]), words[1:]
+    if prog in ("iex", "invoke-expression"):
+        return " ".join(a for a in args if a.lower() != "-command")
+    for k, a in enumerate(args):
+        if prog in ("powershell", "pwsh") and len(a) > 1 and "-command".startswith(a.lower()):
+            return " ".join(args[k + 1:])
+        if prog == "cmd" and a.lower() in ("/c", "/k", "//c", "//k"):
+            return re.sub(r"(?<=\s)//?[A-Za-z](?=\s|$)", "", " ".join(args[k + 1:]))  # without cmd's own switches (/s /q)
+    return ""
+
+
 # ---------------------------------------------------------------- paths and the fs rules (1b)
 IS_NT = os.name == "nt"
 _MSYS_DRIVE = re.compile(r"^/([A-Za-z])(?=/|$)")
@@ -1061,6 +1311,36 @@ class RepoInfo:
             d = parent
         rc, out = git(["rev-parse", "--git-common-dir"], cwd=d)
         return rc == 0 and bool(out) and _cmp(resolve_path(out, d)) == _cmp(self.common)
+
+
+# made again by a tool: deleting them loses nothing, even though git does not have them
+_REGENERABLE = ("__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".hypothesis", ".tox", ".nox", ".venv", "venv",
+                "node_modules", "dist", "build", "htmlcov", "*.egg-info", ".coverage", ".coverage.*", "coverage.xml")
+
+
+def unrecoverable(path: str) -> list[str]:
+    """What git could not restore if `path` (absolute, existing, in a repository) were deleted: ignored, untracked and modified files."""
+    def regenerable(p: str) -> bool:
+        return any(fnmatch.fnmatchcase(part, pat) for part in p.strip("/").split("/") for pat in _REGENERABLE)
+
+    if os.path.lexists(os.path.join(path, ".git")):
+        return [f"{os.path.basename(path)}/ (a git repository with its history)"]
+    is_dir = os.path.isdir(path)
+    cwd = path if is_dir else os.path.dirname(path)
+    rc, top = git(["rev-parse", "--show-toplevel"], cwd=cwd)
+    if rc != 0 or regenerable(path[len(resolve_path(top, cwd)):]):
+        return []
+    _, out = git(["status", "--porcelain", "-z", "--ignored", "--untracked-files=normal", "--", "." if is_dir else os.path.basename(path)], cwd=cwd)
+    found = []
+    entries = iter(out.split("\0"))
+    for e in entries:
+        code, name = e[:2], e[3:]
+        if "R" in code or "C" in code:
+            next(entries, None)   # the old name
+        if not name or regenerable(name) or code.strip() == "D":
+            continue
+        found.append(f"{name} ({'ignored by git' if code == '!!' else 'not committed'})")
+    return found
 
 
 def resolve_pattern(pat: str, base: str) -> str:
@@ -1167,20 +1447,22 @@ def cmd_bash(args: list[str]) -> int:
     block_rc = 1 if args else 2
     cfg = load_config()  # may warn on stderr, before anything is read (as sourcing lib.sh did)
     cwd: Optional[str] = None
+    ps = False
     if args:
         cmd = " ".join(args)
     else:
         raw = sys.stdin.buffer.read()
+        ps = (hook_payload(raw) or {}).get("tool_name") == "PowerShell"
         parsed = hook_command(raw)
         if parsed is None:
             _out(sys.stderr, NOT_HOOK_JSON + "\n")
             return block_rc
         cmd = parsed
         cwd = _jq_tostring((hook_payload(raw) or {}).get("cwd") or "") or None
-    if not _RELEVANT.search(cmd):  # nothing to judge: skip the git calls
+    if not ps and not _RELEVANT.search(cmd):  # nothing to judge: skip the git calls
         return 0
-    judge = Judge(cfg, current_branch() if "git" in cmd else "", cwd)
-    judge.scan(cmd, 0)
+    judge = Judge(cfg, current_branch(cwd if cwd and os.path.isdir(cwd) else None) if "git" in cmd.lower() else "", cwd)
+    judge.scan(cmd, 0, ps)
     d = finalize(judge.decision())
     if d.kind == "block":
         _out(sys.stderr, d.message + "\n")
