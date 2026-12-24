@@ -759,7 +759,8 @@ class PowerShellTests(unittest.TestCase):
                     "Write-Output 'git merge x'", "# git merge x"], "allow", branch="main")
 
     def test_writes_outside_the_repo(self):
-        self.kinds(["Remove-Item -Recurse -Force ..\\x", "rm ..\\x", "del C:\\x\\y", "Remove-Item -LiteralPath:..\\x", "ri a, ..\\x",
+        self.kinds(["Remove-Item -Recurse -Force ..\\x", "rm ..\\x", "del C:\\x\\y" if os.name == "nt" else "del /x/y",   # C:\\ is a drive on Windows only
+                    "Remove-Item -LiteralPath:..\\x", "ri a, ..\\x",
                     "Set-Content -Path ..\\x -Value a", "'a' | Out-File ..\\x -Encoding utf8", "Add-Content ..\\x a", "New-Item -ItemType File ..\\x",
                     "Copy-Item a ..\\x", "Copy-Item -Path a -Destination ..\\x", "cp -Path a ..\\x", "Move-Item ..\\x a", "mv a -Dest ..\\x",
                     "echo a > ..\\x", "echo a >> ..\\x", "cd ..; rm x", "Set-Location -Path ..; Remove-Item x", "Rename-Item ..\\x y",
