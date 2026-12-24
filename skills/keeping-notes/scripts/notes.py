@@ -136,6 +136,13 @@ def load_note(base: Path, branch: str) -> Note | None:
     return Note.parse(p.read_text(encoding="utf-8")) if p.exists() else None
 
 
+def all_notes(base: Path) -> list[Note]:
+    """Every task note, by file name. tasks/ also holds the plans (<branch>.plan.md), which are not notes, and may hold a
+    `.md` without a branch that `sync` wrote up to 0.6.0 because it took the plans for notes."""
+    files = sorted(p for p in (base / "tasks").glob("*.md") if not p.name.endswith(".plan.md"))
+    return [n for n in (Note.parse(p.read_text(encoding="utf-8")) for p in files) if n.branch]
+
+
 def save_note(base: Path, n: Note) -> None:
     n.updated = now()
     p = task_path(base, n.branch)
@@ -273,8 +280,7 @@ def cmd_brief(a, r, cfg, base):
             lines.append("FILES " + ", ".join(n.files[:10]) + (" …" if len(n.files) > 10 else ""))
     else:
         lines.append(f"TASK none for branch '{b or '(detached)'}' — create: notes.py task --goal \"...\"")
-        act = [Note.parse(p.read_text(encoding="utf-8")) for p in sorted((base / "tasks").glob("*.md"))]
-        act = [x for x in act if x.status in ("active", "blocked")]
+        act = [x for x in all_notes(base) if x.status in ("active", "blocked")]
         if act:
             lines.append("OPEN TASKS (git switch <branch> to resume)")
             lines += [f"  {x.branch} · {x.status} · {x.progress()} · {x.goal[:60]}" for x in act[:5]]
@@ -360,8 +366,7 @@ def cmd_show(a, r, cfg, base):
 
 def cmd_tasks(a, r, cfg, base):
     rows = []
-    for p in sorted((base / "tasks").glob("*.md")):
-        n = Note.parse(p.read_text(encoding="utf-8"))
+    for n in all_notes(base):
         if a.all or n.status in ("active", "blocked"):
             rows.append(f"{n.status:9} {n.updated:16} {n.progress():5} {n.branch:40} {n.goal[:50]}")
     cur = current_branch()
@@ -405,11 +410,15 @@ def cmd_sync(a, r, cfg, base):
         return BLOCK
     merged = {l.strip().lstrip("* ").strip() for l in run("git", "branch", "--merged", bb).splitlines()}
     existing = {l.strip().lstrip("* ").strip() for l in run("git", "branch", "--format=%(refname:short)").splitlines()}
+    # git also lists a branch without commits of its own as merged; its tip then sits on the base's first-parent line
+    mainline = set(run("git", "rev-list", "--first-parent", bb).split())
     changed = 0
-    for p in (base / "tasks").glob("*.md"):
-        n = Note.parse(p.read_text(encoding="utf-8"))
+    for n in all_notes(base):
         if n.status not in ("active", "blocked") or n.branch == bb.split("/")[-1]:
             continue
+        if n.branch in merged and not (n.plan and all(d for d, _ in n.plan)) \
+                and run("git", "rev-parse", "--verify", "--quiet", f"refs/heads/{n.branch}").strip() in mainline:
+            continue  # just created, or fast-forwarded with open steps: only `nt close` can tell
         reason = "merged" if n.branch in merged and n.branch in existing else ("branch deleted" if n.branch not in existing else None)
         if reason:
             n.status = "done"

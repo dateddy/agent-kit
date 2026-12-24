@@ -72,6 +72,7 @@ def rmtree(p: Path) -> None:
 
 def child_env(extra: dict | None = None, force_cp1252: bool = False) -> dict:
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+    env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(tempfile.gettempdir()))  # a stray ~/.git is not our repo
     if CP1252 or force_cp1252:
         env["PYTHONIOENCODING"] = "cp1252"
     env.update(extra or {})
@@ -1302,6 +1303,44 @@ def brief_warns_knowledge_over_20(t: T):
     t.write(d, {".agentkit.json": json.dumps({"notes": {"max_knowledge_facts": 30}})})
     code, out = kit("nt", "brief", cwd=d)
     check("WARN" not in out, f"the limit is configurable: {out[-300:]}")
+
+
+@scenario("NT1", "nt brief / tasks / sync read task notes only, not the plans next to them")
+def notes_skip_plan_files(t: T):
+    d = t.repo("nt1")
+    kit("nt", "init", cwd=d)
+    git(d, "switch", "-q", "-c", "feat/x")
+    kit("nt", "task", "--goal", "add x", "--plan", "one", cwd=d)
+    t.write(d, {"notes/tasks/feat--x.plan.md": "# Plan: add x\n", "x.py": "x = 1\n"})
+    t.commit(d)
+    git(d, "switch", "-q", "main")
+    code, out = kit("nt", "brief", cwd=d)
+    check(code == 0 and out.count(" · active · ") == 1, f"brief lists the plan as a task: {out}")
+    git(d, "merge", "-q", "--no-ff", "-m", "merge", "feat/x")
+    code, out = kit("nt", "sync", cwd=d)
+    check(code == 0 and "OK: 1 note(s) closed" in out, f"sync: exit {code}: {out}")
+    check(not (d / "notes/tasks/.md").exists(), "sync wrote a note without a branch")
+    t.write(d, {"notes/tasks/.md": "# Task: \n- branch: \n- status: active\n"})  # left behind by an older sync
+    code, out = kit("nt", "tasks", "--all", cwd=d)
+    check(out.count("feat/x") == 1 and "active" not in out, f"tasks: {out}")
+
+
+@scenario("NT2", "nt sync keeps the note of a branch that has no commits yet")
+def notes_sync_keeps_a_new_branch(t: T):
+    d = t.repo("nt2")
+    kit("nt", "init", cwd=d)
+    t.commit(d)
+    git(d, "switch", "-q", "-c", "feat/new")
+    kit("nt", "task", "--goal", "new", "--plan", "one", cwd=d)
+    code, out = kit("nt", "sync", cwd=d)
+    check(code == 0 and "OK: 0 note(s) closed" in out, f"a branch without commits was closed as merged: {out}")
+    t.write(d, {"x.py": "x = 1\n"})
+    t.commit(d)
+    git(d, "switch", "-q", "main")
+    git(d, "merge", "-q", "--ff-only", "feat/new")
+    kit("nt", "task", "--branch", "feat/new", "--check", "1", cwd=d)
+    code, out = kit("nt", "sync", cwd=d)
+    check(code == 0 and "OK: 1 note(s) closed" in out, f"a fast-forwarded branch with every step done: {out}")
 
 
 @scenario("KN3", "the real repo's seed knowledge.md follows the line format and the installer's header has no fact lines")
