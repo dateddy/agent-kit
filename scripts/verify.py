@@ -23,8 +23,9 @@ is the result. Full logs: .agentkit/logs/verify-<stage>.log.
 
 Config (.agentkit.json, block `verify`): <stage>: "auto" | "<command>" | false, plus ruff_cmd, pytest_cmd, pytest_args,
 diff_cover_cmd, fail_under, coverage_xml, scope_ignore, hook_stages, push_stages. The 0.5.0 keys (guards.ruff, guards.pytest,
-guards.*_cmd, guards.hook_stages, verify.test, ...) still work and print a deprecation WARN. A missing tool fails its
-stage; it never passes silently. The scope stage is skipped when the branch has no plan (lite path).
+guards.*_cmd, guards.hook_stages, verify.test, ...) still work and print a deprecation WARN. A missing tool fails a stage
+that is required; under "auto" the stage is a SKIP and a passing VERDICT names it (NOT CHECKED: ...). The scope stage is
+skipped when the branch has no plan (lite path).
 """
 
 from __future__ import annotations
@@ -110,10 +111,15 @@ def say(*lines: str) -> None:
 
 
 class Res:
-    """Outcome of one stage: PASS, FAIL, WARN (test changes), SKIP."""
+    """Outcome of one stage: PASS, FAIL, WARN (test changes), SKIP. unchecked: a SKIP of a stage that should have run but
+    could not (missing tool, no report), not one skipped by design or by the user's choice; the VERDICT line names it."""
 
-    def __init__(self, status: str, note: str = "", detail: str = "") -> None:
-        self.status, self.note, self.detail = status, note, detail
+    def __init__(self, status: str, note: str = "", detail: str = "", unchecked: bool = False) -> None:
+        self.status, self.note, self.detail, self.unchecked = status, note, detail, unchecked
+
+
+def not_checked(note: str) -> Res:
+    return Res("SKIP", note, unchecked=True)
 
 
 class Ctx:
@@ -183,13 +189,13 @@ def missing_tool(ctx: Ctx, tool: str, stage: str, tool_key: str = "") -> Res | N
     if required(ctx.cfg, stage, tool_key):
         return Res("FAIL", detail=f"{tool} not found: install it, or set {switch_name(ctx.cfg, stage)} to false in "
                                   ".agentkit.json to skip this stage")
-    return Res("SKIP", f"{tool} not found (auto; set {switch_name(ctx.cfg, stage)} to true to require it)")
+    return not_checked(f"{tool} not found (auto; set {switch_name(ctx.cfg, stage)} to true to require it)")
 
 
 def run_detected(ctx: Ctx, stage: str, cmd: str) -> Res:
     """A command found by detect(): the project configures that tool, but it may not be installed here."""
     if not required(ctx.cfg, stage) and not ak.has_tool(cmd.split()[0]):
-        return Res("SKIP", f"{cmd.split()[0]} not found (auto; set {switch_name(ctx.cfg, stage)} to true to require it)")
+        return not_checked(f"{cmd.split()[0]} not found (auto; set {switch_name(ctx.cfg, stage)} to true to require it)")
     return run_shell_stage(ctx, stage, cmd)
 
 
@@ -405,7 +411,7 @@ def run_python_tests(ctx: Ctx, tests: list[str]) -> Res:
         return run_unittest(ctx, fallback, tests, "pytest not runnable: " + out.strip().splitlines()[-1][:140])
     if rc == 5 and auto:  # pytest: no tests collected
         write_log(ctx, "tests", out)
-        return Res("SKIP", "pytest collected no tests: the change is unverified by tests")
+        return not_checked("pytest collected no tests: the change is unverified by tests")
     return finish(ctx, "tests", rc, out)
 
 
@@ -413,14 +419,14 @@ def stage_tests(ctx: Ctx) -> Res:
     cmd = custom_cmd(ctx, "tests")
     detected = (ctx.detected.get("tests") or ("",))[0] if not cmd else ""
     if detected and not required(ctx.cfg, "tests") and not ak.has_tool(detected.split()[0]):
-        return Res("SKIP", f"{detected.split()[0]} not found (auto; set {switch_name(ctx.cfg, 'tests')} to true to require it)")
+        return not_checked(f"{detected.split()[0]} not found (auto; set {switch_name(ctx.cfg, 'tests')} to true to require it)")
     cmd = cmd or detected
     tests: list[str] = []
     if ctx.narrow:
         found, why = affected_tests(ctx)
         if found is None:
             if ctx.mode == "hook":
-                return Res("SKIP", f"affected tests unavailable: {why}")
+                return not_checked(f"affected tests unavailable: {why}")
             ctx.args.notes.append(f"--- note: affected: {why} - ran the full test stage")
             ctx.narrow = False
         elif not found:
@@ -431,7 +437,7 @@ def stage_tests(ctx: Ctx) -> Res:
         if ctx.narrow:
             cmd = narrow_test_cmd(ctx.root, cmd, tests)
             if cmd is None:
-                return Res("SKIP", "the test command cannot be narrowed to affected tests")
+                return not_checked("the test command cannot be narrowed to affected tests")
         res = run_shell_stage(ctx, "tests", cmd)
     else:
         res = run_python_tests(ctx, tests)
@@ -483,7 +489,7 @@ def stage_diffcover(ctx: Ctx) -> Res:
     if not ctx.base:
         return Res("FAIL", detail="no base branch found: set notes.base_branch in .agentkit.json")
     if not (ctx.root / ctx.xml).is_file() and not required(ctx.cfg, "diff-cover", "diff_cover_cmd"):
-        return Res("SKIP", f"no coverage report ({ctx.xml}): the tests stage did not write one")
+        return not_checked(f"no coverage report ({ctx.xml}): the tests stage did not write one")
     if not (ctx.root / ctx.xml).is_file():
         return Res("FAIL", detail=f"{ctx.xml} is missing: diff-cover needs the coverage report of the tests stage "
                                   f"({switch_name(ctx.cfg, 'tests')})")
@@ -726,7 +732,7 @@ def run_all(ctx: Ctx, selected: list[str], src: str, stop_active: bool, fail_rc:
         failed |= res.status == "FAIL"
         warned |= res.status == "WARN"
     for stage, res in rows:
-        if res.status == "SKIP" and stage in QUIET:
+        if res.status == "SKIP" and stage in QUIET and not res.unchecked:
             continue
         say(f"{stage:<11} {res.status:<5} {res.note}".rstrip())
     for stage, res in rows:
@@ -744,11 +750,14 @@ def run_all(ctx: Ctx, selected: list[str], src: str, stop_active: bool, fail_rc:
             "commands under verify in .agentkit.json.")
         return 2
     tag = " (affected only)" if ctx.args.affected and ctx.narrow else ""
+    gaps = [stage for stage, res in rows if res.unchecked]
+    gap = f"NOT CHECKED: {', '.join(gaps)} (reason above; tell the user)" if gaps else ""
     if not failed and not warned:
-        say(f"VERDICT: PASS (exit 0){tag}")
+        say(f"VERDICT: PASS (exit 0){tag}" + (f" - {gap}" if gap else ""))
         return 0
     if not failed:
-        say(f"VERDICT: PASS WITH TEST CHANGES (exit 2){tag} - get the user's OK on the changes above before reporting done.")
+        say(f"VERDICT: PASS WITH TEST CHANGES (exit 2){tag} - get the user's OK on the changes above before reporting done."
+            + (f" {gap}" if gap else ""))
         return 2
     if stop_active:
         say("VERDICT: FAIL (exit 0, not blocking: stop_hook_active is true, this stop was already blocked once) - "

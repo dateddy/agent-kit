@@ -248,6 +248,49 @@ class AutoToolTests(VerifyCase):
         self.assertIn("VERDICT: PASS (exit 0)", err)
         self.assertIn("pytest --cov", self.calls())
 
+    def verdict(self, err):
+        lines = [x for x in err.splitlines() if x.startswith("VERDICT:")]
+        self.assertEqual(len(lines), 1, err)
+        return lines[0]
+
+    def test_the_verdict_names_a_stage_that_could_not_run(self):
+        self.changed()
+        rc, _, err = self.run_v(env={"PATH": self.path_with("ruff", "pytest")})
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(self.verdict(err), r"^VERDICT: PASS \(exit 0\) - NOT CHECKED: diff-cover \(")
+        rc, _, err = self.run_v(env={"STUB_PYTEST_RC": "5"})  # no tests collected
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(self.verdict(err), r"NOT CHECKED: tests\b")
+        rc, _, err = self.run_v("--push", env={"PATH": self.path_with("pytest")})
+        self.assertEqual(rc, 0, err)
+        self.assertIn("NOT CHECKED: lint, diff-cover (", self.verdict(err))
+
+    def test_the_verdict_does_not_name_a_stage_skipped_by_design(self):
+        self.changed()
+        rc, _, err = self.run_v()  # scope: no plan; typecheck: none configured; format: checked with lint
+        self.assertRegex(err, r"scope\s+SKIP")
+        self.assertEqual((rc, self.verdict(err)), (0, "VERDICT: PASS (exit 0)"))
+        rc, _, err = self.run_v("--stages", "lint")
+        self.assertEqual((rc, self.verdict(err)), (0, "VERDICT: PASS (exit 0)"))
+        self.cfg({"verify": {"diff_cover": False}})  # switched off: the user's choice
+        rc, _, err = self.run_v(env={"PATH": self.path_with("ruff", "pytest")})
+        self.assertEqual((rc, self.verdict(err)), (0, "VERDICT: PASS (exit 0)"))
+
+    def test_a_quiet_stage_that_could_not_run_gets_its_row(self):
+        self.changed()
+        rc, _, err = self.run_v("--stages", "format", env={"PATH": self.path_with()})
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(err, r"format\s+SKIP\s+ruff not found")
+        self.assertIn("NOT CHECKED: format (", self.verdict(err))
+
+    def test_the_test_changes_verdict_also_names_the_stage(self):
+        self.branch()
+        self.commit("tests/test_a.py", "def test_a():\n    assert 1\n")
+        (self.repo / "tests" / "test_a.py").unlink()
+        rc, _, err = self.run_v(env={"PATH": self.path_with("ruff", "pytest")})
+        self.assertEqual(rc, 2, err)
+        self.assertRegex(self.verdict(err), r"^VERDICT: PASS WITH TEST CHANGES \(exit 2\) - .*NOT CHECKED: diff-cover \(")
+
     def test_nothing_verified_never_blocks_a_hook_or_a_push(self):
         self.changed()
         for mode in ("--hook", "--push"):

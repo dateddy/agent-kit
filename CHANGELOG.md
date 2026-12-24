@@ -24,6 +24,7 @@ Five skills become two. What a script or hook enforces no longer has a skill rep
 - `vf` used to run ruff only when the project configured it; it now runs ruff whenever it is installed, including `ruff format --check`. Set `verify.lint` and `verify.format` to `false` in a project that does not use ruff.
 - `pl check` looks for `TODO` and placeholders in the plan's fields only, not in the prose around them.
 - `pl check` no longer blocks a file that an earlier step marks `(new)`, a file the branch itself deleted (so `pl apply` can run again), a generic such as `Map<string, number>`, or a step whose code block has a `# comment` line.
+- `vf`: a passing verdict names the stages that should have run but could not, e.g. `VERDICT: PASS (exit 0) - NOT CHECKED: diff-cover (reason above; tell the user)`. Exit codes are unchanged. Before, a missing tool showed only in the stage's own row, and not at all for `format` and `typecheck`.
 - `vf`: in a repository without Python files the ruff stage is a SKIP, not a PASS, so it no longer hides `NOTHING VERIFIED`.
 - The `.gitignore` rules for what `vf` writes (`.coverage`, `.agentkit/coverage.xml`, `.agentkit/scripts/__pycache__/`) are added by every install, not only with `--guards`.
 - `plan.py`, `verify.py`, `run.py`, `repomap.py` and `akcore.py` are installed to `.agentkit/scripts/` by every install, not only with `--guards`. Commit that folder.
