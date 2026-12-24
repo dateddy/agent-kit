@@ -223,6 +223,52 @@ class EditModeTests(VerifyCase):
             self.assertEqual(f.read_text(encoding="utf-8"), ugly, f"{rel} was rewritten")
         self.assertEqual(self.calls(), "", "ruff was called")
 
+    def test_edit_follows_the_lint_and_format_settings(self):
+        (self.repo / "m.py").write_text("x=1\n", encoding="utf-8")
+        (self.bin / "my-ruff").write_bytes((self.bin / "ruff").read_bytes())
+        (self.bin / "my-ruff").chmod(0o755)
+        own, mine = {"lint": "uv run ruff check .", "format": "uv run ruff format --check ."}, {"ruff_cmd": "my-ruff"}
+        for cfg, want in (({**own, **mine}, ["ruff check", "ruff format"]),   # ruff_cmd names the ruff of these commands
+                          (own, []), ({**own, "ruff_cmd": "ruff"}, []),       # the value every 0.5.0 example had: says nothing
+                          ({"lint": "flake8", **mine}, []), ({**own, "format": False, **mine}, ["ruff check"]),
+                          ({"format": False}, ["ruff check"]), ({"lint": False}, ["ruff format"])):
+            with self.subTest(cfg=cfg):
+                self.cfg({"verify": cfg})
+                self.log.write_text("", encoding="utf-8")
+                rc, _, err = self.edit(self.repo / "m.py")
+                self.assertEqual(rc, 0, err)
+                self.assertEqual([" ".join(x.split()[:2]) for x in self.calls().splitlines()], want)
+
+    def test_edit_leaves_unused_and_unplaced_imports_to_vf(self):
+        def later(text):
+            (self.repo / "test_m.py").write_text(text, encoding="utf-8")
+            self.log.write_text("", encoding="utf-8")
+            self.assertEqual(self.edit(self.repo / "test_m.py")[0], 0)
+            return self.calls().split("--extend-unfixable ")[1].split()[0]
+
+        self.commit("src/__init__.py", "")
+        self.commit("src/there.py", "x = 1\n")
+        for text, want in (("import os\n", "F401"), ("from src.there import x\n", "F401"), ("import src.there\n", "F401"),
+                           ("from . import x\n", "F401"), ("from there import x\n", "F401"),  # src/ is a source root for ruff
+                           ("from src.not_yet import x\n", "F401,I001"), ("import surely_not_installed_xyz\n", "F401,I001"),
+                           ("def broken(:\n", "F401,I001")):
+            with self.subTest(text=text):
+                self.assertEqual(later(text), want)
+
+    def test_edit_reports_only_what_it_does_not_leave_to_vf(self):
+        stub = self.bin / "ruff-left"
+        stub.write_bytes(b'#!/usr/bin/env bash\n[ "$1" = check ] || exit 0\nprintf "%b" "$STUB_LEFT"\n[ -z "$STUB_LEFT" ]\n')
+        stub.chmod(0o755)
+        self.cfg({"verify": {"ruff_cmd": "ruff-left"}})
+        (self.repo / "m.py").write_text("import os\n", encoding="utf-8")
+        payload = json.dumps({"tool_input": {"file_path": str(self.repo / "m.py")}})
+        rc, _, err = self.run_v("--edit", stdin=payload, env={"STUB_LEFT": "m.py:1:8: F401 `os` imported but unused\\n"})
+        self.assertEqual((rc, err), (0, ""))
+        rc, _, err = self.run_v("--edit", stdin=payload, env={"STUB_LEFT": "m.py:1:8: F401 `os` unused\\nm.py:3:1: E501 too long\\n"})
+        self.assertEqual(rc, 2)
+        self.assertIn("E501", err)
+        self.assertNotIn("F401", err)
+
     def test_edit_without_file_is_a_noop(self):
         self.assertEqual(self.run_v("--edit", stdin='{"tool_input":{}}')[0], 0)
         self.assertEqual(self.run_v("--edit", stdin="not json")[0], 0)

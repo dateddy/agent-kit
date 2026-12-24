@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import ast
 import fnmatch
+import importlib.util
 import json
 import os
 import re
@@ -737,8 +738,40 @@ def select(ctx: Ctx, fail) -> tuple[list[str], str]:
 
 
 # ---------------------------------------------------------------- modes
+def imports_settled(file: Path, root: Path) -> bool:
+    """Every absolute import of `file` can be placed: standard library, installed, or a module that exists in the repository.
+
+    ruff sorts an import it cannot find as third-party. A test written before its module would be re-sorted that way, and be
+    wrong as soon as the module exists.
+    """
+    try:
+        tree = ast.parse(read(file))
+    except (SyntaxError, ValueError):
+        return False
+    names = [a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names]
+    names += [n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and not n.level and n.module]
+    site_dirs = [d for v in (".venv", "venv") for pat in ("Lib/site-packages", "lib/python*/site-packages") for d in (root / v).glob(pat)]
+
+    def settled(name: str) -> bool:
+        top, rel = name.split(".")[0], name.replace(".", "/")
+        for src in (root, root / "src"):
+            if (src / top).is_dir() or (src / f"{top}.py").is_file():
+                return (src / rel).is_dir() or (src / f"{rel}.py").is_file()
+        if top in getattr(sys, "stdlib_module_names", ()) or any(next(d.glob(pat), None) for d in site_dirs for pat in (top, f"{top}.*")):
+            return True
+        try:
+            return importlib.util.find_spec(top) is not None
+        except (ImportError, ValueError):
+            return False
+
+    return all(settled(n) for n in dict.fromkeys(names))
+
+
 def edit_mode(arg: str) -> int:
-    """PostToolUse: ruff check --fix and ruff format on the one .py file just edited, if it is in this repository."""
+    """PostToolUse: ruff check --fix and ruff format on the one .py file just edited, if it is in this repository.
+
+    Half-done work is left alone, for `vf` to judge: an import nothing uses yet, and the order of imports ruff cannot place.
+    """
     raw = sys.stdin.read() if arg == "-" else ""
     file = arg
     if arg == "-":
@@ -753,21 +786,30 @@ def edit_mode(arg: str) -> int:
     if root is None or not Path(file).is_file() or not ak.in_repo(file, root):
         return 0
     cfg = ak.Cfg(root, warn=False)
-    ctx_off = [cfg.verify(k, "auto") for k in ("lint", "format")]
-    if all(v is False or ak.is_off(v) or cfg.is_null(k) for v, k in zip(ctx_off, ("lint", "format"))):
+    on = {k: not (cfg.verify(k, "auto") is False or ak.is_off(cfg.verify(k, "auto")) or cfg.is_null(k)) for k in ("lint", "format")}
+    if not any(on.values()):
         return 0
-    if any(isinstance(v, str) and v.strip() and v.strip().lower() != "auto" for v in ctx_off):
-        return 0  # a user command replaces ruff: not ours to run on one file
+    for k, word in (("lint", "check"), ("format", "format")):
+        v = cfg.verify(k, "auto")
+        custom = on[k] and isinstance(v, str) and v.strip() and v.strip().lower() != "auto"
+        if custom and not (cfg.explicit("ruff_cmd") and re.search(rf"\bruff(\.exe)?\s+{word}\b", v)):
+            return 0  # a user command replaces ruff: not ours to run on one file, unless ruff_cmd says which ruff it is
     ruff = str(cfg.verify("ruff_cmd", "ruff")).split() or ["ruff"]
     if not (ak.resolve_exe(ruff[0]) or ak.has_tool(ruff[0])):
         if not (required(cfg, "lint", "ruff_cmd") or required(cfg, "format", "ruff_cmd")):
             return 0  # auto: no ruff here, nothing to run
         say(f"{ruff[0]} not found: install it, or set {switch_name(cfg, 'lint')} to false in .agentkit.json to skip this stage")
         return 2
-    rc, out = ak.run_argv([*ruff, "check", "--fix", "--quiet", "--force-exclude", *RUFF_EXCLUDE, file], root)
-    ak.run_argv([*ruff, "format", "--quiet", "--force-exclude", *RUFF_EXCLUDE, file], root)
-    if rc != 0:
-        say(f"ruff left problems in {file}:", *out.rstrip("\n").split("\n")[-MAX_LINES:])
+    later = ["F401"] if imports_settled(Path(file), root) else ["F401", "I001"]
+    rc, out = 0, ""
+    if on["lint"]:
+        rc, out = ak.run_argv([*ruff, "check", "--fix", "--quiet", "--force-exclude", "--output-format", "concise",
+                               "--extend-unfixable", ",".join(later), *RUFF_EXCLUDE, file], root)
+    if on["format"]:
+        ak.run_argv([*ruff, "format", "--quiet", "--force-exclude", *RUFF_EXCLUDE, file], root)
+    left = [x for x in out.splitlines() if x.strip() and not re.search(rf":\d+: ({'|'.join(later)}) ", x)]
+    if rc != 0 and (left or not out.strip()):
+        say(f"ruff left problems in {file}:", *left[-MAX_LINES:])
         return 2
     return 0
 
