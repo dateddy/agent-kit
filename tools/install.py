@@ -71,20 +71,34 @@ def copy_skill(src: Path, dst: Path) -> None:
     shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
 
 
-def link_or_copy(target: Path, link: Path, force: bool) -> str:
+def link_or_copy(target: Path, link: Path, replace: bool) -> tuple[str, int]:
+    """replace: the real directory at `link` is a copy this installer made earlier, or the user passed --force."""
     if link.is_symlink():
         link.unlink()
     elif link.exists():
-        if not force:
-            return f"SKIP {link} exists and is not a link (use --force)"
-        shutil.rmtree(link) if link.is_dir() else link.unlink()
+        if not replace:
+            return (f"WARN keep {link}: it differs from every version the kit shipped, and Claude Code loads it instead of "
+                    f"{target}. Move your changes elsewhere and re-run with --force to replace it"), 2
+        remove_path(link)
     link.parent.mkdir(parents=True, exist_ok=True)
     try:
         link.symlink_to(os.path.relpath(target, link.parent), target_is_directory=True)
-        return f"link {link} -> {target.name}"
+        return f"link {link} -> {target.name}", 0
     except OSError:  # Windows without developer mode
         copy_skill(target, link)
-        return f"copy {link} (symlink unavailable; re-run install after updating the kit)"
+        return f"copy {link} (symlink unavailable; re-run install after updating the kit)", 0
+
+
+def is_kit_copy(link: Path, installed: Path, source: Path, shipped: dict) -> bool:
+    """True when the real directory `link` holds only kit content: the same as the installed or the new skill, or a
+    version shipped earlier. Without symlinks (Windows) every install leaves such a copy, and it must follow the kit."""
+    if not link.is_dir():
+        return False
+    mine = {p.relative_to(link).as_posix(): norm_digest(p) for p in dir_files(link)}
+    for d in (installed, source):
+        if d.is_dir() and mine == {p.relative_to(d).as_posix(): norm_digest(p) for p in dir_files(d)}:
+            return True
+    return is_unmodified(link, shipped)
 
 
 def remove_path(p: Path) -> None:
@@ -166,7 +180,8 @@ def migrate_removed(repo: Path, kit_skills, kit_commands) -> int:
     rules = project_rules(repo)
     canon = repo / ".agentkit" / "skills"
     since = lambda n: f"removed in {REMOVED_IN.get(n, '0.5.0')}"  # noqa: E731
-    for name, files in shipped["skills"].items():
+    for name in IN_USE_RE:  # the removed skills; the hash list also covers the ones still shipped
+        files = shipped["skills"].get(name, {})
         d = canon / name
         link = repo / ".claude" / "skills" / name
         if name in kit_skills or not (d / "SKILL.md").is_file():
@@ -801,10 +816,18 @@ def main() -> int:
     # scripts first: some of them used to live inside the skills that are removed next
     print(f"copy {copy_scripts(repo, CORE_SCRIPTS)} ({', '.join(CORE_SCRIPTS)})")
     mig = migrate_removed(repo, set(ALL_SKILLS), set())
+    try:
+        shipped = json.loads(SHIPPED.read_text(encoding="utf-8"))["skills"]
+    except (OSError, ValueError, KeyError):  # migrate_removed has already warned
+        shipped = {}
     for name in wanted:
+        link = repo / ".claude" / "skills" / name
+        ours = is_kit_copy(link, canon / name, ALL_SKILLS[name], shipped.get(name, {}))  # before canon is replaced
         copy_skill(ALL_SKILLS[name], canon / name)
         print(f"copy {canon / name}")
-        print(link_or_copy(canon / name, repo / ".claude" / "skills" / name, a.force))
+        msg, c = link_or_copy(canon / name, link, a.force or ours)
+        print(msg)
+        mig = max(mig, c)
 
     for name, src in (("AGENTS.md", KIT / "templates" / "AGENTS.md"),
                       ("CLAUDE.md", KIT / "templates" / "CLAUDE.md"),

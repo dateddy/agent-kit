@@ -1259,6 +1259,51 @@ def migrate_050_keeps_edits(t: T):
     check(not (d / ".agentkit/skills/verifying-changes").exists(), "an unmodified sibling should go; short names in the rules still work")
 
 
+def real_copy(d: Path, name: str) -> Path:
+    """.claude/skills/<name> as a plain directory: what an install leaves on Windows without developer mode."""
+    import shutil
+    src, link = d / ".agentkit/skills" / name, d / ".claude/skills" / name
+    link.unlink() if link.is_symlink() else shutil.rmtree(link)
+    shutil.copytree(src, link)
+    return link
+
+
+@scenario("MG9", "an upgrade refreshes the copies in .claude/skills, also stale ones; an edited copy is kept with a WARN")
+def upgrade_refreshes_skill_copies(t: T):
+    def same(link: Path, name: str) -> bool:
+        md = lambda p: (p / "SKILL.md").read_text(encoding="utf-8")  # noqa: E731
+        return md(link) == md(KIT / "skills" / name)
+    d = t.repo("copies")
+    code, out = run([sys.executable, old_kit(t, "v0.5.0") / "tools" / "install.py", d], t.base)
+    check(code == 0, f"0.5.0 install exit {code}: {out[-300:]}")
+    notes, debug = real_copy(d, "keeping-notes"), real_copy(d, "debugging-systematically")
+    check(not same(notes, "keeping-notes"), "the fixture is not an older keeping-notes")
+    # an earlier installer left the copy behind: canon is new, the copy still 0.5.0
+    md = d / ".agentkit/skills/debugging-systematically/SKILL.md"
+    md.write_text((KIT / "skills/debugging-systematically/SKILL.md").read_text(encoding="utf-8"), encoding="utf-8")
+    code, out = kit("install", str(d), cwd=t.base)
+    check(code == 0, f"upgrade exit {code}: {out[-400:]}")
+    check(same(notes, "keeping-notes"), "Claude Code still loads the old keeping-notes")
+    check(same(debug, "debugging-systematically"), "a copy left stale by an earlier install was not refreshed")
+    edited = real_copy(d, "keeping-notes") / "SKILL.md"
+    edited.write_text(edited.read_text(encoding="utf-8") + "\nteam tweak\n", encoding="utf-8")
+    code, out = kit("install", str(d), cwd=t.base)
+    check(code == 2 and "WARN keep" in out and "--force" in out, f"edited copy: exit {code}: {out[-400:]}")
+    check("team tweak" in edited.read_text(encoding="utf-8"), "an edited copy was overwritten")
+    code, out = kit("install", str(d), "--force", cwd=t.base)
+    check(code == 0 and same(notes, "keeping-notes"), f"--force: exit {code}: {out[-300:]}")
+
+
+@scenario("MG10", "a removed skill installed from a commit between two releases is still known as unmodified")
+def migrate_between_releases(t: T):
+    d = t.repo("between")
+    code, out = run([sys.executable, old_kit(t, "2a54c6b") / "tools" / "install.py", d], t.base)
+    check(code == 0 and (d / ".agentkit/skills/writing-plans/SKILL.md").is_file(), f"fixture: exit {code}: {out[-300:]}")
+    code, out = kit("install", str(d), cwd=t.base)
+    check(code == 0 and "WARN keep" not in out, f"upgrade exit {code}: {out[-500:]}")
+    check(skills_in(d) == ALL_NOW, f"skills: {sorted(skills_in(d))}")
+
+
 @scenario("MG6", "a second upgrade run changes nothing")
 def migrate_rerun_no_change(t: T):
     d = repo_040(t, files=USER_DATA, hooks=False)
