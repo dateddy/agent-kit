@@ -16,7 +16,7 @@ comes from a corrected agent mistake also gets a `FAILURES.md` entry naming the 
 
 ### Roadmap for 2-3 tasks that depend on each other
 - Gap: a plan covers one branch; nothing holds the order, the interfaces between tasks and the overall "done when".
-- Plan: `pl roadmap` with a committed file (branches and worktrees must see it), and a `Base:` line in a plan so the scope check compares with the right branch (a branch stacked on an unmerged one reports the parent's files as out of plan. Reproduced on 0.5.0).
+- Plan: `pl roadmap` with a committed file (branches and worktrees must see it). The `Base:` line for a branch stacked on an unmerged one shipped in 0.6.0.
 
 ## 2b (next release)
 

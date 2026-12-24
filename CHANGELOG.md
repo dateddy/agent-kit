@@ -29,6 +29,20 @@ Five skills become two. What a script or hook enforces no longer has a skill rep
 - The `.gitignore` rules for what `vf` writes (`.coverage`, `.agentkit/coverage.xml`, `.agentkit/scripts/__pycache__/`) are added by every install, not only with `--guards`.
 - `plan.py`, `verify.py`, `run.py`, `repomap.py` and `akcore.py` are installed to `.agentkit/scripts/` by every install, not only with `--guards`. Commit that folder.
 
+**Fixed** (found by running three tasks in a fresh repo and upgrading a clone of a real project on Windows)
+- `diff-cover`: a changed Python file that no test imports is missing from the coverage report, so it passed unseen. It now counts as uncovered. New files that are not committed yet are measured too.
+- `vf` found ruff, pytest and diff-cover only on `PATH`; it now also looks where `pip install --user` puts them. A user's own `--cov=…` in `pytest_args` is no longer overridden, and `--detect` recognises `python -m pytest`.
+- Guards ran for the Bash tool only, so the same command through the PowerShell tool was not checked. The hook now matches both; `install.py --guards` updates the matcher of an existing install.
+- Guard: `cd <other repo> && git commit` was judged by the branch of the first repository. Reading `core.hooksPath` is no longer blocked.
+- Scope: a plan can name its `Base:` branch; without it, a FAIL on a stacked branch says what to add.
+- `ruff-fix.sh` deleted an import whose use came with the next edit, and sorted imports as third-party while the project module did not exist yet.
+- `ruff-fix.sh` did nothing, without a word, in a project whose `verify.lint` is its own ruff command (`uv run ruff check .`); with `ruff_cmd` set it now runs. It no longer formats when `verify.format` is `false`.
+- `diff-cover` names a module no test imports on a passing row too: tested lines elsewhere in a big branch can keep the total above `fail_under`.
+- `nt`: plan files were listed as task notes, and `nt sync` closed a branch that had no commit yet.
+- Installer: without symlinks (Windows) the copies in `.claude/skills/` were never updated, so Claude Code kept loading the old skills. An untouched copy is refreshed; an edited one is kept with a WARN (exit 2).
+- Installer: a removed skill installed from a commit between two releases was reported as modified.
+- Test suites no longer pick up a git repository above their temp folder.
+
 **Migration (0.5.0 -> 0.6.0)**: run `install.py` again with the flags you used before, then commit `.agentkit/scripts`.
 - A running task goes on: its plan, task note and decisions stay where they are. A plan still in the old `## 1.` format must be rewritten as `### Step 1:`.
 - Removed skills, `/task` and `plan-step.sh` are deleted when unmodified; an edited copy is kept with a WARN. Rules of your own that call `dbg` get a WARN; `pl`, `vf`, `run` and `rmap` keep working.
