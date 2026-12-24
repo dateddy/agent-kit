@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+# the scratch directory may lie inside a repository (a stray ~/.git): git must not look above it
+os.environ["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(tempfile.gettempdir()))
 SCRIPTS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS))
 import plan as pl  # noqa: E402

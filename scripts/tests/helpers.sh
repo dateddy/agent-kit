@@ -17,6 +17,9 @@ trap 'rm -rf "$TMP_ROOT"' EXIT
 # git must not depend on the developer's own config (signing, templates, default branch)
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0
 unset GIT_DIR GIT_WORK_TREE
+# the scratch directory may lie inside a repository (a stray ~/.git): git must not look above it
+GIT_CEILING_DIRECTORIES=$(cd "$TMP_ROOT/../.." && { pwd -W 2>/dev/null || pwd -P; })
+export GIT_CEILING_DIRECTORIES
 
 # shellcheck disable=SC2034  # OUT: test_guard_git, test_lib, test_plan_step, test_verify; RC: test_guard_git, test_plan_step, test_pre_push, test_verify; ERR: all five
 run() {
