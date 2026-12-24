@@ -41,6 +41,7 @@ Five skills become two. What a script or hook enforces no longer has a skill rep
 - `diff-cover` names a module no test imports on a passing row too: tested lines elsewhere in a big branch can keep the total above `fail_under`.
 - `nt`: plan files were listed as task notes, and `nt sync` closed a branch that had no commit yet.
 - Installer: without symlinks (Windows) the copies in `.claude/skills/` were never updated, so Claude Code kept loading the old skills. An untouched copy is refreshed; an edited one is kept with a WARN (exit 2).
+- Installer: a NOTE when `CLAUDE.md` still tells the agent to use a command or skill that is gone.
 - Installer: a removed skill installed from a commit between two releases was reported as modified.
 - Test suites no longer pick up a git repository above their temp folder.
 

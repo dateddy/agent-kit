@@ -1232,6 +1232,7 @@ def migrate_050(t: T):
     check(code == 0, f"0.5.0 pl apply: {out[-300:]}")
     code, out = kit("install", str(d), "--guards", cwd=t.base)
     check(code == 0, f"upgrade exit {code}: {out[-500:]}")
+    check("CLAUDE.md still mentions /task" in out, f"no NOTE about the removed /task in CLAUDE.md: {out[-500:]}")
     check(skills_in(d) == ALL_NOW and {p.name for p in (d / ".claude/skills").iterdir()} == ALL_NOW, f"skills: {sorted(skills_in(d))}")
     for gone in (".agentkit/skills/debugging-systematically/scripts", ".agentkit/scripts/plan-step.sh", ".claude/commands/task.md"):
         check(not (d / gone).exists(), f"{gone} is still there")

@@ -858,6 +858,13 @@ def main() -> int:
         else:
             print(f"keep {dst}")
 
+    claude = (repo / "CLAUDE.md").read_text(encoding="utf-8", errors="replace")
+    gone = [m for m in dict.fromkeys(re.findall(r"(?<![\w/.-])/(?:task|grill)\b(?!/)|\b(?:" + "|".join(IN_USE_RE) + r")\b", claude))
+            if not (canon / m).is_dir()]
+    if gone:
+        print(f"NOTE {repo / 'CLAUDE.md'} still mentions {', '.join(gone)}, which the kit no longer ships; compare it with "
+              f"{KIT / 'templates' / 'CLAUDE.md'}")
+
     r = subprocess.run([sys.executable, str(canon / "keeping-notes" / "scripts" / "notes.py"), "init"],
                        cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace", env=CHILD_ENV)
     print(r.stdout.strip() or r.stderr.strip())
