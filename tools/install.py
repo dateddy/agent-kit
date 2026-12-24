@@ -530,7 +530,8 @@ def copy_scripts(repo: Path, names: tuple) -> Path:
 
 
 def merge_settings(path: Path, wanted: dict) -> tuple[str, int]:
-    """Add the wanted hook groups (event -> [group]) to a Claude Code settings file; nothing existing is touched."""
+    """Add the wanted hook groups (event -> [group]) to a Claude Code settings file; of what exists, only the matcher of
+    the kit's own hooks changes, and only to name more tools."""
     manual = "copy the hooks from templates/claude-hooks.json into it by hand"
     try:
         data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -543,12 +544,20 @@ def merge_settings(path: Path, wanted: dict) -> tuple[str, int]:
     added = []
     for event, groups in wanted.items():
         cur = hooks.setdefault(event, [])
-        have = {h.get("command") for g in cur if isinstance(g, dict)
-                for h in g.get("hooks", []) if isinstance(h, dict)}
         for g in groups:
-            if not all(h["command"] in have for h in g["hooks"]):
-                cur.append(g)
-                added.append(event)
+            commands = {h["command"] for h in g["hooks"]}
+            having = [x for x in cur if isinstance(x, dict) and commands <= {h.get("command") for h in x.get("hooks", []) if isinstance(h, dict)}]
+            # an older kit wrote a narrower matcher (Bash): cover the tools that no group with this hook names yet
+            seen = {t for x in having for t in str(x.get("matcher") or "*").split("|")}
+            missing = [t for t in g.get("matcher", "").split("|") if t not in seen]
+            if having and (not missing or "*" in seen):
+                continue
+            same = next((x for x in having if len(x["hooks"]) == len(g["hooks"])), None)
+            if same:
+                same["matcher"] = "|".join([same["matcher"], *missing])
+            else:
+                cur.append({**g, "matcher": "|".join(missing)} if having else g)
+            added.append(event)
     if not added:
         return f"keep {path} (guard hooks already present)", 0
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -495,7 +495,7 @@ def g1(t: T):
         check(f.is_file() and b"\r" not in f.read_bytes(), f"{n} missing or has CR")
     hooks = settings_of(d)["hooks"]
     check(set(hooks) == {"PreToolUse", "PostToolUse", "Stop"}, f"events: {sorted(hooks)}")
-    check(hooks["PreToolUse"][0]["matcher"] == "Bash" and "guard-git.sh" in hooks["PreToolUse"][0]["hooks"][0]["command"], "PreToolUse")
+    check(hooks["PreToolUse"][0]["matcher"] == "Bash|PowerShell" and "guard-git.sh" in hooks["PreToolUse"][0]["hooks"][0]["command"], "PreToolUse")
     check(hooks["PreToolUse"][1]["matcher"] == "Edit|Write|MultiEdit|NotebookEdit" and "guard-fs.sh" in hooks["PreToolUse"][1]["hooks"][0]["command"],
           f"PreToolUse guard-fs: {hooks['PreToolUse']}")
     check(hooks["PostToolUse"][0]["matcher"] == "Edit|Write" and "ruff-fix.sh" in hooks["PostToolUse"][0]["hooks"][0]["command"], "PostToolUse")
@@ -599,12 +599,21 @@ def g7(t: T):
     s = settings_of(d)
     cmds = [h["command"] for g in s["hooks"]["PreToolUse"] for h in g["hooks"]]
     check(len(cmds) == 3 and sum("guard-git.sh" in c for c in cmds) == 1 and sum("guard-fs.sh" in c for c in cmds) == 1, f"PreToolUse: {cmds}")
+    check(s["hooks"]["PreToolUse"][0]["matcher"] == "Bash|PowerShell", f"the old matcher was not widened: {s['hooks']['PreToolUse'][0]}")
     post = [h["command"] for g in s["hooks"]["PostToolUse"] for h in g["hooks"]]
     check(sum("ruff-fix.sh" in c for c in post) == 1 and sum("plan-hook.sh" in c for c in post) == 1 and len(post) == 2, f"PostToolUse: {post}")
     check(len(s["hooks"]["Stop"]) == 1, "an old hook was duplicated")
     deny = s["permissions"]["deny"]
     check(deny[0] == "Bash(curl *)" and "Read(~/.ssh/**)" in deny and len(deny) == len(set(deny)), f"deny: {deny}")
     check(deny.index("Read(!**/.env.example)") > deny.index("Read(**/.env.*)"), "a ! carve-out must come after the rules it carves from")
+    c = t.repo("g7c")  # the user put a hook of their own next to the kit's: that group is left alone
+    mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": cmd("guard-git.sh")}, {"type": "command", "command": "mine.sh"}]}
+    t.write(c, {".claude/settings.local.json": json.dumps({"hooks": {"PreToolUse": [mine]}})})
+    for _ in range(2):
+        kit("install", str(c), "--guards", cwd=t.base)
+    pre = settings_of(c)["hooks"]["PreToolUse"]
+    got = [g["matcher"] for g in pre if "guard-git.sh" in g["hooks"][0]["command"]]
+    check(pre[0] == mine and got == ["Bash", "PowerShell"], f"a mixed group: {pre}")
     e = t.repo("g7b")
     t.write(e, {".agentkit.json": json.dumps({"fs": {"deny_read": ["**/secret.txt", "C:/vault/**", "/srv/keys/**"], "allow_read": ["~/x", "**/secret.txt.sample"]}})})
     code, out = kit("install", str(e), "--guards", cwd=t.base)
