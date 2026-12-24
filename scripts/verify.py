@@ -31,10 +31,13 @@ skipped when the branch has no plan (lite path).
 from __future__ import annotations
 
 import argparse
+import ast
 import fnmatch
 import json
+import os
 import re
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -378,6 +381,14 @@ def run_unittest(ctx: Ctx, cmd: str, tests: list[str], why: str) -> Res:
     return run_shell_stage(ctx, "tests", cmd)
 
 
+def cov_args(ctx: Ctx) -> list[str]:
+    """The coverage options of a full pytest run. A --cov=<path> in verify.pytest_args stands alone: a second, bare --cov
+    would make pytest-cov forget it."""
+    extra = str(ctx.cfg.verify("pytest_args", "") or "").split()
+    bare = [] if any(x == "--cov" or x.startswith("--cov=") for x in extra) else ["--cov"]
+    return [*bare, f"--cov-report=xml:{ctx.xml}", *extra]
+
+
 def run_python_tests(ctx: Ctx, tests: list[str]) -> Res:
     """pytest (with coverage on a full run), or unittest when pytest is missing or broken and nobody asked for pytest."""
     pytest = ctx.tool("pytest_cmd", "pytest")
@@ -399,7 +410,7 @@ def run_python_tests(ctx: Ctx, tests: list[str]) -> Res:
         xml.parent.mkdir(parents=True, exist_ok=True)
         if xml.exists():
             xml.unlink()
-        argv = [*pytest, "--cov", f"--cov-report=xml:{ctx.xml}", *extra]
+        argv = [*pytest, *cov_args(ctx)]
     rc, out = ak.run_argv(argv, ctx.root)
     if "unrecognized arguments: --cov" in out:
         if required(ctx.cfg, "diff-cover", "diff_cover_cmd") or not auto:
@@ -476,6 +487,104 @@ def stage_integrity(ctx: Ctx) -> Res:
     return Res("WARN", f"{len(notes)} finding(s)", "\n".join("  " + n for n in notes))
 
 
+# ---------------------------------------------------------------- changed files the coverage report does not know
+def coverage_rules(ctx: Ctx) -> tuple[bool, list[str]]:
+    """(the project chose what is measured, its omit globs): coverage.py's config, or a --cov=<path> in the test command."""
+    chosen = bool(re.search(r"--cov(=| +(?!-))\S", " ".join([str(ctx.cfg.verify("pytest_args", "") or ""), custom_cmd(ctx, "tests") or ""])))
+    ini = ("coverage:run", "coverage:report")
+    for name, heads in ((".coveragerc", ("run", "report")), ("setup.cfg", ini), ("tox.ini", ini),
+                        ("pyproject.toml", ("tool.coverage.run", "tool.coverage.report"))):
+        text = read(ctx.root / name).replace("\r", "")
+        body = "\n".join(m for h in heads for m in re.findall(rf"^\[{re.escape(h)}\][^\n]*\n(.*?)(?=^\[|\Z)", text, re.M | re.S))
+        if not body:
+            continue
+
+        def values(key: str) -> list[str]:
+            if name.endswith(".toml"):
+                m = re.search(rf"^{key}\s*=\s*(\[.*?\]|[^\n]*)", body, re.M | re.S)
+                return re.findall(r"""["']([^"'\n]+)["']""", m[1]) if m else []
+            found = re.findall(rf"^{key}[ \t]*[=:][ \t]*(.*(?:\n[ \t]+.*)*)", body, re.M)
+            return [v.strip() for f in found for v in re.split(r"[,\n]", f) if v.strip() and not v.strip().startswith("#")]
+
+        return chosen or any(values(k) for k in ("source", "source_pkgs", "source_dirs", "include")), values("omit")
+    return chosen, []
+
+
+def statement_lines(text: str) -> list[int]:
+    """First lines of the statements coverage.py would count; [] when the file does not parse. Docstrings and what a
+    `# pragma: no cover` line opens are left out."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return []
+    src = text.splitlines()
+    found: set[int] = set()
+    excluded: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.stmt):
+            continue
+        if re.search(r"#\s*pragma:\s*no\s*cover", src[node.lineno - 1]):
+            excluded.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
+        if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)):
+            found.add(node.lineno)
+    return sorted(found - excluded)
+
+
+def reported_files(xml: Path, root: Path) -> set[str] | None:
+    """Repo-relative paths (lower case on Windows) in a Cobertura report, or None when it cannot be read or names no file."""
+    try:
+        tree = ET.parse(xml)
+    except (OSError, ET.ParseError):
+        return None
+    sources = [s.text.strip() for s in tree.iterfind("sources/source") if s.text and s.text.strip()]
+    out = set()
+    for c in tree.iter("class"):
+        name = c.get("filename") or ""
+        for base in ("", *sources):
+            try:
+                path = os.path.relpath(os.path.join(root, base, name), root).replace("\\", "/")
+            except ValueError:  # another drive
+                continue
+            out.add(path.lower() if ak.IS_NT else path)
+    return out or None
+
+
+def unreported_files(ctx: Ctx, untracked: list[str]) -> dict[str, list[int]]:
+    """Changed Python files that no test imports, with their statement lines. `pytest --cov` leaves such a file out of the
+    report, and diff-cover passes over a file it has no data for: a module without any test would count as covered."""
+    chosen, omit = coverage_rules(ctx)
+    known = None if chosen else reported_files(ctx.root / ctx.xml, ctx.root)
+    if known is None:
+        return {}
+    root = ctx.root.as_posix()
+    out = {}
+    for f in ctx.changed:
+        p = ctx.root / f
+        if not f.endswith(".py") or (f.lower() if ak.IS_NT else f) in known or not p.is_file() or TEST_PATH.search(f) \
+                or p.name == "conftest.py" or f.startswith((".agentkit/", ".claude/")) or (ctx.mode == "push" and f in untracked):
+            continue
+        if any(fnmatch.fnmatchcase(x, g) for g0 in omit for g in (g0, g0.rstrip("/") + "/*") for x in (f, f"{root}/{f}")):
+            continue
+        lines = statement_lines(read(p))
+        if lines:
+            out[f] = lines
+    return out
+
+
+def write_unreported(ctx: Ctx, files: dict[str, list[int]]) -> str:
+    """A second Cobertura report in which every statement of `files` is uncovered; its repo-relative path."""
+    top = ET.Element("coverage")
+    classes = ET.SubElement(ET.SubElement(ET.SubElement(top, "packages"), "package", name="not-imported"), "classes")
+    for f, nums in files.items():
+        lines = ET.SubElement(ET.SubElement(classes, "class", filename=f, name=f), "lines")
+        for n in nums:
+            ET.SubElement(lines, "line", number=str(n), hits="0")
+    rel = ".agentkit/logs/coverage-not-imported.xml"
+    write_log(ctx, "diff-cover", "")  # makes the directory and its .gitignore
+    ET.ElementTree(top).write(ctx.root / rel, encoding="utf-8", xml_declaration=True)
+    return rel
+
+
 def stage_diffcover(ctx: Ctx) -> Res:
     if ctx.args.affected:
         return Res("SKIP", "affected run has no coverage report")
@@ -493,7 +602,21 @@ def stage_diffcover(ctx: Ctx) -> Res:
     if not (ctx.root / ctx.xml).is_file():
         return Res("FAIL", detail=f"{ctx.xml} is missing: diff-cover needs the coverage report of the tests stage "
                                   f"({switch_name(ctx.cfg, 'tests')})")
-    return run_argv_stage(ctx, "diff-cover", [*dc, ctx.xml, f"--compare-branch={ctx.base}", f"--fail-under={under}"])
+    untracked = ak.git_lines(["ls-files", "--others", "--exclude-standard", "--", "*.py"], ctx.root)
+    missing = unreported_files(ctx, untracked)
+    argv = [*dc, ctx.xml, *([write_unreported(ctx, missing)] if missing else []), f"--compare-branch={ctx.base}", f"--fail-under={under}"]
+    flag = ["--include-untracked"] if untracked and ctx.mode != "push" else []  # vf runs before the commit; a push has only commits
+    rc, out = ak.run_argv([*argv, *flag], ctx.root)
+    if flag and rc != 0 and "unrecognized arguments: --include-untracked" in out:
+        ctx.args.notes.append("--- note: diff-cover: this version cannot see untracked files; commit, then run vf again")
+        rc, out = ak.run_argv(argv, ctx.root)
+    if missing:
+        out = out.rstrip("\n") + f"\nNo test imports: {', '.join(missing)}. Every changed line there counts as uncovered.\n"
+    res = finish(ctx, "diff-cover", rc, out)
+    if missing and res.status == "PASS":  # tested lines elsewhere in the branch keep the total above fail_under: say it anyway
+        names = list(missing)
+        res.note = f"no test imports {', '.join(names[:5])}{f' (+{len(names) - 5} more)' if len(names) > 5 else ''}"
+    return res
 
 
 def branch_decisions(ctx: Ctx) -> str:
@@ -662,7 +785,7 @@ def describe(ctx: Ctx, stage: str) -> tuple[str, str]:
     if stage in ("format", "lint"):
         return " ".join(ruff_argv(ctx, stage, ["."])), "default: ruff"
     if stage == "tests":
-        return " ".join([*ctx.tool("pytest_cmd", "pytest"), "--cov", f"--cov-report=xml:{ctx.xml}"]), "default: pytest"
+        return " ".join([*ctx.tool("pytest_cmd", "pytest"), *cov_args(ctx)]), "default: pytest"
     if stage == "diff-cover":
         return " ".join([*ctx.tool("diff_cover_cmd", "diff-cover"), ctx.xml, f"--compare-branch={ctx.base or '<base>'}",
                          f"--fail-under={ctx.cfg.verify('fail_under', 90)}"]), "default: diff-cover"
@@ -724,7 +847,9 @@ def main(argv: list[str] | None = None) -> int:
             say(*cfg.warnings)
             for st in selected:
                 cmd, why = describe(ctx, st)
-                bad = "" if cmd in ("-", "(built in)") or ak.has_tool(cmd.split()[0]) else "  [tool not installed]"
+                found = cmd in ("-", "(built in)") or ak.has_tool(cmd.split()[0]) or (
+                    st == "tests" and cmd.split()[0] == "pytest" and ak.has_tool("python -m pytest"))
+                bad = "" if found else "  [tool not installed]"
                 print(f"{st:10} {cmd:40} ({why}){bad}")
             return 0
         ctx.changed = changed_files(root, ctx.base, ctx.ignores)
