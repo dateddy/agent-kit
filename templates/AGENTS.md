@@ -16,6 +16,7 @@ Short names used below (run with `python`; paths relative to `.agentkit/`):
 
 ## Plan
 - **Small** (≤2 files, no architecture decision): state the change and assumptions in 1-3 lines, then work; assumptions also go in the commit body. In plan mode add a line `Lite: <why no steps are needed>`.
+- **Large** (several parts or more than about 3 steps, and the user wants it done, not discussed) → skill `auto`: a planner subagent plans, the user is asked once, subagents do the steps.
 - **Else:** full plan, in plan mode if the agent has one, in the format `pl template` prints. The plan is the executor's prompt: a step that still needs a search or a design choice is unfinished. 2-8 steps, each leaves the code working; `Files` lists every file the step touches (others fail the scope check); `Tests` are concrete names, written before the code.
 - **Accepted** → `git switch -c feat/short-name` → `pl apply`. If no hook saved the plan (`install.py --guards` in Claude Code does), save it to `pl path` first.
 - **Changed:** small fix → edit the plan file, `pl apply`. New direction → stop, tell the user why, plan again.
@@ -23,7 +24,7 @@ Short names used below (run with `python`; paths relative to `.agentkit/`):
 ## Work
 1. Start of session: `nt brief`. Trust it over re-exploring.
 2. Per step: `pl step N` (read only that) → tests first → implement → `vf` → `nt task --check N --done "…" --next "…"` → commit (`/commit`). Before editing a module: `rmap --zone <file>`.
-3. **Done only when `vf` exits 0 after the last edit**; quote its VERDICT line, never pipe it. `vf --affected` is for the inner loop only. Exit 2 → tell the user and wait.
+3. **Done only when `vf` exits 0 after the last edit**; quote its VERDICT line. Pipe it into nothing but `tail`. `vf --affected` is for the inner loop only. Exit 2 → tell the user and wait.
 4. Never weaken tests to pass (delete, skip, loosen, change expected values). If a test is really wrong, say why and get the user's OK first.
 5. Something fails → debugging-systematically; no guess-and-edit.
 
@@ -46,6 +47,7 @@ Short names used below (run with `python`; paths relative to `.agentkit/`):
 
 ## Token discipline
 - Locate before reading: `rmap`, search (rg/grep), `rmap --symbols`, then read the needed line range.
+- Several steps or a wide search → subagents: what they read does not stay in this context.
 - Wrap commands that may print >60 lines in `run`. Grep saved logs instead of re-running.
 - Never print lockfiles, datasets, notebook outputs, generated files or checkpoints.
 - Replies: lead with the result. No recap of steps, no restating code you just wrote, no filler.

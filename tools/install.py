@@ -13,15 +13,17 @@
   python tools/install.py <repo> --uninstall-git-hooks  remove only the marked blocks again
   python tools/install.py <repo> --guards [--team]      computational guards (bash + git + jq + python): copies scripts/ to
                                                         .agentkit/scripts, merges Claude Code hooks (PreToolUse guard-git and
-                                                        guard-fs, PostToolUse ruff-fix, ExitPlanMode plan-hook, Stop verify)
-                                                        and permissions.deny Read
+                                                        guard-fs, PostToolUse ruff-fix, ExitPlanMode and AskUserQuestion
+                                                        plan-hook, Stop verify), two token limits (bashOutputMaxChars,
+                                                        autoCompactWindow; only when unset) and permissions.deny Read
                                                         rules (from fs.deny_read) into .claude/settings.local.json
                                                         (--team: .claude/settings.json), adds a pre-push git hook block, and
                                                         offers `git config merge.ff false` after printing its effect;
                                                         exits 1 before writing anything if bash cannot find jq
 
 Project install does:
-  <repo>/.agentkit/scripts/         plan.py, verify.py, run.py, repomap.py (the short names in AGENTS.md)
+  <repo>/.agentkit/scripts/         plan.py, wave.py, verify.py, run.py, repomap.py (the short names in AGENTS.md), guard.py
+  <repo>/.claude/agents/ak-*.md     the subagents of /auto; one you edited is kept with a WARN (--force replaces it)
   <repo>/.agentkit/skills/<skill>   canonical copy, agent-neutral (referenced by AGENTS.md)
   <repo>/.claude/skills/<skill>     symlink to the above (copy if symlinks are unavailable)
   <repo>/AGENTS.md, CLAUDE.md, .agentkit.json   created only if missing (AGENTS.md: rules above the marker are regenerated)
@@ -48,18 +50,23 @@ CHILD_ENV = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
 LEGACY_SKILLS = ("starting-tasks",)  # gone since v3
 HOOK_CMD = "python .agentkit/skills/keeping-notes/scripts/notes.py brief"
 KIT = Path(__file__).resolve().parent.parent
-CORE_SCRIPTS = ("akcore.py", "plan.py", "verify.py", "run.py", "repomap.py")  # every install: AGENTS.md calls them
-GUARD_SCRIPTS = ("lib.sh", "py.sh", "guard-git.sh", "guard-fs.sh", "guard.py", "verify.sh", "ruff-fix.sh", "plan-hook.sh", "pre-push")
+# every install: AGENTS.md calls them; plan.py, verify.py and wave.py import guard.py
+CORE_SCRIPTS = ("akcore.py", "guard.py", "plan.py", "wave.py", "verify.py", "run.py", "repomap.py")
+GUARD_SCRIPTS = ("lib.sh", "py.sh", "guard-git.sh", "guard-fs.sh", "verify.sh", "ruff-fix.sh", "plan-hook.sh", "pre-push")
 VERIFY_IGNORE = (".agentkit/coverage.xml", ".coverage", ".agentkit/scripts/__pycache__/")  # written by a run of verify.py
 # bash fails on CR: with core.autocrlf=true git would check the scripts out with CRLF
 GUARD_EOL = ".agentkit/scripts/** text eol=lf"
 JQ_HINT = ("install jq (https://jqlang.org/download/): Windows `winget install jqlang.jq` (winget may not put it on\n"
            "  PATH; copy jq.exe into ~/bin or add its folder to PATH), macOS `brew install jq`, Debian/Ubuntu\n"
            "  `sudo apt install jq`. Check with: bash -c 'command -v jq'")
+AGENTS_DIR = KIT / "templates" / "agents"  # the subagents of the auto skill -> <repo>/.claude/agents
+PROJECT_ONLY = ("auto",)  # skills that need the scripts and subagents of a project install
+# what --guards adds to the Claude Code settings when nobody has set it: both limit what every later turn has to carry
+TOKEN_LIMITS = {"bashOutputMaxChars": 12000, "autoCompactWindow": 200000}
 ALL_SKILLS = {p.name: p for p in sorted((KIT / "skills").iterdir()) if (p / "SKILL.md").exists()}
 # short name, path under .agentkit/: the AGENTS.md "Short names" lines
-SHORT = (("nt", "skills/keeping-notes/scripts/notes.py"), ("pl", "scripts/plan.py"), ("vf", "scripts/verify.py"),
-         ("run", "scripts/run.py"), ("rmap", "scripts/repomap.py"))
+SHORT = (("nt", "skills/keeping-notes/scripts/notes.py"), ("pl", "scripts/plan.py"), ("wv", "scripts/wave.py"),
+         ("vf", "scripts/verify.py"), ("run", "scripts/run.py"), ("rmap", "scripts/repomap.py"))
 AGENTS_MARK = "<!-- Project-specific rules below this line -->"
 
 
@@ -639,6 +646,54 @@ def merge_permissions(path: Path, rules: list[str]) -> tuple[str, int]:
     return f"permissions {path} (+{len(add)} Read rules in permissions.deny from fs.deny_read)", 0
 
 
+def merge_limits(path: Path, limits: dict | None = None) -> tuple[str, int]:
+    """Set the token limits in a Claude Code settings file, each only when no settings file of the user or the project has it."""
+    limits = TOKEN_LIMITS if limits is None else limits
+    have: set = set()
+    for f in {path, path.with_name("settings.json"), path.with_name("settings.local.json"), Path.home() / ".claude" / "settings.json"}:
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        have |= set(data) if isinstance(data, dict) else set()
+    add = {k: v for k, v in limits.items() if k not in have}
+    if not add:
+        return f"keep {path} (token limits already set)", 0
+    manual = "add by hand: " + ", ".join(f'"{k}": {v}' for k, v in add.items())
+    try:
+        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except json.JSONDecodeError as e:
+        return f"WARN {path} is not valid JSON ({e}) — left untouched; {manual}", 2
+    if not isinstance(data, dict):
+        return f"WARN {path} has an unexpected layout — left untouched; {manual}", 2
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes((json.dumps({**data, **add}, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    return (f"limits {path} ({', '.join(f'{k}={v}' for k, v in add.items())}: long output goes to a file, a long chat is summarised "
+            "earlier. Change the numbers there; a value you set is kept)"), 0
+
+
+def install_agents(repo: Path, force: bool) -> int:
+    """templates/agents/*.md -> .claude/agents/. A file is replaced when it is a version the kit shipped, or with --force."""
+    try:
+        shipped = json.loads(SHIPPED.read_text(encoding="utf-8")).get("agents", {})
+    except (OSError, ValueError):
+        shipped = {}
+    code = 0
+    for src in sorted(AGENTS_DIR.glob("*.md")):
+        dst = repo / ".claude" / "agents" / src.name
+        if dst.exists() and norm_digest(dst) == norm_digest(src):
+            print(f"keep {dst}")
+        elif dst.exists() and not force and norm_digest(dst) not in shipped.get(src.name, ()):
+            print(f"WARN keep {dst}: it differs from every version the kit shipped. Re-run with --force to replace it")
+            code = 2
+        else:
+            verb = "update" if dst.exists() else "create"
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(src.read_bytes().replace(b"\r\n", b"\n"))
+            print(f"{verb} {dst}")
+    return code
+
+
 def append_lines(path: Path, lines: tuple | list) -> list:
     """Append the lines that are not in the file yet; returns the ones added."""
     text = read_raw(path) if path.exists() else ""
@@ -722,6 +777,9 @@ def install_guards(repo: Path, team: bool, ask=None) -> int:
     code = max(code, c)
     for note in notes:
         print(note)
+    msg, c = merge_limits(settings)
+    print(msg)
+    code = max(code, c)
     if not team:
         exclude_local_settings(repo)
     if append_lines(repo / ".gitattributes", [GUARD_EOL]):
@@ -792,6 +850,9 @@ def main() -> int:
                 remove_path(old)
                 print(f"remove {old} (removed in {REMOVED_IN.get(name, '0.5.0')})")
         for name in wanted:
+            if name in PROJECT_ONLY:
+                print(f"skip {name} (needs the scripts and subagents of a project install)")
+                continue
             copy_skill(ALL_SKILLS[name], dest / name)
             print(f"copy {dest / name}")
         print("NOTE: AGENTS.md references .agentkit/skills/ — for project use run a project install too.")
@@ -828,6 +889,7 @@ def main() -> int:
         msg, c = link_or_copy(canon / name, link, a.force or ours)
         print(msg)
         mig = max(mig, c)
+    mig = max(mig, install_agents(repo, a.force))
 
     for name, src in (("AGENTS.md", KIT / "templates" / "AGENTS.md"),
                       ("CLAUDE.md", KIT / "templates" / "CLAUDE.md"),
