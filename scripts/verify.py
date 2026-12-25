@@ -48,7 +48,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import akcore as ak  # noqa: E402
 from guard import running_steps  # noqa: E402
-from plan import base_line, load_json, planned_files, write_state  # noqa: E402
+from plan import base_line, load_json, planned_files, planned_tests, write_state  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ALL_STAGES = ("format", "lint", "typecheck", "tests", "integrity", "diff-cover", "scope")
@@ -723,6 +723,18 @@ def stacked_on(ctx: Ctx, bad: list[str]) -> str:
     return ""
 
 
+def unwritten_tests(ctx: Ctx, names: dict[str, int]) -> dict[str, int]:
+    """The planned tests whose name is in no file of the repository (notes and the kit's own files aside)."""
+    if not names:
+        return {}
+    skip = [f":(exclude){d}" for d in (str(ctx.cfg.get("notes.dir", "notes")).strip("/") or "notes", ".agentkit", ".claude")]
+    found = set()
+    args = [x for n in names for x in ("-e", n)]
+    for line in ak.git_lines(["grep", "--untracked", "-I", "-h", "-o", "-w", "-F", *args, "--", ".", *skip], ctx.root):
+        found.add(line.strip())
+    return {n: s for n, s in names.items() if n not in found}
+
+
 def stage_scope(ctx: Ctx) -> Res:
     tasks = ctx.cfg.notes_dir() / "tasks"
     plan = tasks / f"{ak.slug(ctx.branch or 'detached')}.plan.md"
@@ -740,6 +752,10 @@ def stage_scope(ctx: Ctx) -> Res:
     base = scope_base(ctx, plan)
     changed = ctx.changed if base == ctx.base else changed_files(ctx.root, base, ctx.ignores)
     bad = [f for f in changed if not in_plan(f, allowed) and not (logged and mentions(logged, f))]
+    missing = {} if ctx.mode == "hook" else unwritten_tests(ctx, planned_tests(plan, tasks / f"{ak.slug(ctx.branch)}.md", running_steps(ctx.root.as_posix())))
+    if missing and not bad:
+        return Res("FAIL", detail="\n".join([*(f"Planned test not written: {t} (step {n})." for t, n in list(missing.items())[:10]),
+                                              "Write it, or change `Tests:` of that step in the plan and tell the user."]))
     if not bad:
         return Res("PASS", "" if base == ctx.base else f"compared with {base} (Base: in the plan)")
     lines = [f"Out-of-plan file: {f}. Log the reason in the decision log or revert." for f in bad[:10]]

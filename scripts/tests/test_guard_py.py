@@ -1650,6 +1650,18 @@ class AttackTests(unittest.TestCase):
         self.kinds("allow", "vf && git commit -m x", "vf || exit 1; git commit -m x", "set -e\nvf\ngit commit -m x", "if vf; then git commit -m x; fi", "vf; git status",
                    "vf > log; rc=$?; [ $rc = 0 ] && git commit -m x", "git commit -m x; vf", "vf --detect; git commit -m x")
 
+    def test_the_git_hooks_switched_off_by_a_variable(self):
+        self.kinds("block", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=x git commit -m x", "git --config-env=core.hooksPath=X commit -m x",
+                   "HUSKY=0 git commit -m x", "SKIP=ruff git commit -m x", "export HUSKY=0; git commit -m x", "env HUSKY=0 git push")
+        self.kinds("allow", "HUSKY=1 git commit -m x", "GIT_EDITOR=true git commit -m x", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x git commit -m x")
+
+    def test_an_alias_is_what_it_stands_for(self):
+        for name, value in (("ci", "commit"), ("cnv", "commit --no-verify"), ("up", "!git push --force"), ("st", "status -sb"), ("twice", "ci -q")):
+            self.git("config", f"alias.{name}", value)
+        self.kinds("ask", "git ci -m x", "git -c user.name=t ci -m 'a b'", "git twice -m x", branch="main")
+        self.kinds("block", "git cnv -m x", "git up origin main")
+        self.kinds("allow", "git st", "git ci -m x", "git nothing-like-this")
+
     def test_the_branch_after_switching_back(self):
         self.git("switch", "-q", "feat/x")
         self.addCleanup(self.git, "switch", "-q", "main")

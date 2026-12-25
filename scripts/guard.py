@@ -17,6 +17,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -541,6 +542,7 @@ class Judge:
 
     def __init__(self, cfg: Config, branch: str, cwd: Optional[str] = None, session: str = "", shared: bool = False) -> None:
         self.session, self.shared = session, shared
+        self.hooks_env = ""  # an exported variable that switches the git hooks off
         self.vars: dict[str, list[Optional[str]]] = {}  # name -> every value it was given; None: one the guard cannot tell
         self.pipefail = False
         self.errexit = False
@@ -619,6 +621,8 @@ class Judge:
             if bodies:
                 self.check_heredoc(depth, strip_prefix(words), bodies, strip_prefix(segs[k + 1][0]) if op == "|" and k + 1 < len(segs) else [])
                 redirs = [r for r in redirs if r[0] != "<<"]
+            if words[:1] and words[0] in ("export", "declare", "typeset"):
+                self.hooks_env = next((x for x in words[1:] if _HOOKS_OFF_ENV.match(x)), self.hooks_env)
             following = " ".join(segs[k + 1][0]) if op == "(" and k + 1 < len(segs) else ""
             if self.assign(words, following):
                 if redirs:
@@ -968,13 +972,17 @@ class Judge:
             return
         if prog not in ("git", "git.exe"):
             return
+        at = i
         i += 1
         git_dir = ""
-        hooks_override = ""
+        hooks_override = next((x for x in w[:at] if _HOOKS_OFF_ENV.match(x)), "") or self.hooks_env
         while i < len(w):
             if w[i] == "-C":
                 git_dir = w[i + 1] if i + 1 < len(w) else ""
                 i += 2
+            elif w[i].lower().startswith("--config-env=core.hookspath"):
+                hooks_override = w[i]
+                i += 1
             elif w[i] in _GIT_SKIP2:
                 if w[i] == "-c" and i + 1 < len(w) and w[i + 1].lower().split("=", 1)[0] == "core.hookspath":
                     hooks_override = w[i + 1]
@@ -986,9 +994,15 @@ class Judge:
         if i >= len(w):
             return
         sub, args = w[i], w[i + 1:]
+        if sub not in _GIT_COMMANDS and depth <= MAX_DEPTH:
+            alias = git(["config", "--get", f"alias.{sub}"], self.cwd if self.cwd_known and os.path.isdir(self.cwd) else None)[1].strip()
+            if alias:  # `git ci` is judged as what it stands for
+                rest = " ".join(shlex.quote(x) for x in args)
+                self.scan(f"{alias[1:]} {rest}" if alias.startswith("!") else " ".join(shlex.quote(x) for x in w[at:i]) + f" {alias} {rest}", depth + 1)
+                return
         b = self.repo_branch() if not git_dir else current_branch(resolve_path(git_dir, self.cwd) if self.cwd_known else git_dir)
         if hooks_override:
-            self.record(_block(f"BLOCK: 'git -c {hooks_override}' redirects the git hooks. Do not bypass the hooks."))
+            self.record(_block(f"BLOCK: '{hooks_override}' switches the git hooks off or redirects them. Do not bypass the hooks."))
         if self.shared and not git_dir and sub in _SHARED_TREE and not (sub == "stash" and args[:1] in (["list"], ["show"])):
             self.record(_block(f"BLOCK: other agents are working in this work tree right now; 'git {sub}' would change files or the index "
                                "under them. Your own files you may commit: git commit -m \"<subject>\" -- <files>"))
@@ -1411,6 +1425,14 @@ _PWD = re.compile(r"\$\(pwd\)")
 _KNOWN_ENV = frozenset(("TEMP", "TMP", "TMPDIR", "USERPROFILE", "CLAUDE_PROJECT_DIR"))  # the same in the hook and in the command's shell
 _MAX_COMBINATIONS = 64  # loops over more values than this stay unresolved
 _INTERPRETERS = frozenset(("py", "node", "perl", "ruby", "php", "deno", "bun"))
+# variables that git, husky and pre-commit read: they do what --no-verify does
+_HOOKS_OFF_ENV = re.compile(r"(?i)(GIT_CONFIG_KEY_\d+=core\.hookspath|GIT_CONFIG_PARAMETERS=.*core\.hookspath|HUSKY=0|SKIP=\S)")
+# not aliases, so not worth asking git about (git itself lets no alias replace one of its commands)
+_GIT_COMMANDS = frozenset("""add am annotate apply archive bisect blame branch bundle cat-file check-ignore checkout cherry cherry-pick clean clone commit
+    commit-tree config count-objects describe diff diff-tree fetch for-each-ref format-patch fsck gc grep hash-object help init lfs log ls-files
+    ls-remote ls-tree maintenance merge merge-base mv notes prune pull push range-diff read-tree rebase reflog remote repack replace reset restore
+    rev-list rev-parse revert rm shortlog show show-ref sparse-checkout stash status submodule switch symbolic-ref tag update-index update-ref
+    verify-commit version whatchanged worktree write-tree""".split())
 _SHARED_TREE = frozenset(("stash", "switch", "checkout", "restore", "reset", "clean", "merge", "rebase", "pull", "cherry-pick", "revert", "am"))
 
 

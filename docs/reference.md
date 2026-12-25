@@ -235,7 +235,7 @@ Rules in `AGENTS.md` and `SKILL.md` are advice the model can ignore. The guards 
 
 **Requirements:** `bash`, `git`, Python 3.9+ and `jq` (on Windows: Git for Windows' bash). `guard-git.sh` and `guard-fs.sh` wrap `guard.py` (standard library) and need no `jq`; `py.sh` finds the interpreter (python3, python, `py -3`; the Microsoft Store stub is skipped) and without Python they fail loudly (exit 2). `pre-push` reads `.agentkit.json` with `jq`, so `install.py --guards` checks `bash -c 'command -v jq'` first and exits 1 without writing anything when it is missing (`winget install jqlang.jq`, `brew install jq`, `sudo apt install jq`). `vf` skips a stage whose tool is missing and names it in the verdict (`NOT CHECKED: …`); with `verify.<stage>: true`, or a tool command of your own, a missing tool is a FAIL.
 
-**Real failures these exist for** (details and the control for each: [FAILURES.md](../FAILURES.md)):
+**Real failures these exist for**:
 
 | Failure | Control |
 |---|---|

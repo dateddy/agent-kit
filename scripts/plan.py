@@ -206,6 +206,27 @@ def planned_files(plan: Path, note: Path, also: list[int] | None = None, every: 
     return files, ""
 
 
+def planned_tests(plan: Path, note: Path, also: list[int] | None = None) -> dict[str, int]:
+    """Test name -> its step, for the steps 1..active, the ticked ones and `also`. Only what is a name counts (test_x,
+    TestX.test_y, tests/test_a.py::test_x): the field may also hold prose. A test that a later step names too is due with that
+    step. Used by the scope stage of verify.py."""
+    if not plan.is_file() or not note.is_file():
+        return {}
+    text = read(note)
+    due = {*range(1, active_step(text) + 1), *ticked_steps(text), *(also or [])}
+    out: dict[str, int] = {}
+    later: set[str] = set()
+    for s in parse(read(plan))["steps"]:
+        for part in re.split(r"[,;\n]", s.get("Tests", "")):
+            m = re.fullmatch(r"(?:\S*(?:::|\.))?([Tt]est_?\w+)(?:\(\))?(?:\s*\(new\))?", part.strip().strip("`- ").strip())
+            if m and not part.strip().strip("`").endswith(".py"):
+                if s["n"] in due:
+                    out.setdefault(m[1], s["n"])
+                else:
+                    later.add(m[1])
+    return {name: n for name, n in out.items() if name not in later}
+
+
 def base_line(plan: Path) -> str:
     """The branch named by the plan's `Base:` line, or "". Used by the scope stage of verify.py."""
     return parse(read(plan))["head"].get("Base", "").strip().strip("`") if plan.is_file() else ""

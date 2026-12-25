@@ -268,6 +268,36 @@ class TestChangeTests(RepoCase):
         self.assertEqual(self.call(lambda: verify.main(["--stages", "integrity", "--since", "nothing"]))[0], 1)
 
 
+class PlannedTestTests(RepoCase):
+    """A plan names its tests before the code: one that nobody wrote must not pass."""
+
+    def scope(self, tests, *flags):
+        self.put(".gitignore", "notes/tasks/\n")
+        self.put("notes/tasks/feat--x.plan.md", STEP.format("a.py, .gitignore, tests/").replace("Tests: test_a", f"Tests: {tests}")
+                 + "### Step 2: two\n- Files: a.py\n- Contract: c\n- Tests: test_of_a_later_step\n- Out of scope: o\n")
+        self.call(pl.main, "apply")
+        return self.call(lambda: verify.main([*flags, "--stages", "scope"]))
+
+    def test_a_planned_test_that_nobody_wrote(self):
+        rc, out = self.scope("test_a, test_missing, `tests/test_a.py::test_gone`")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Planned test not written: test_missing (step 1)", out)
+        self.assertIn("test_gone", out)
+        self.assertNotIn("later_step", out)
+        self.put("tests/test_new.py", "def test_missing():\n    assert 1\n\n\ndef test_gone():\n    assert 1\n")
+        self.assertEqual(self.scope("test_a, test_missing, `tests/test_a.py::test_gone`")[0], 0, "a file git does not track yet counts")
+
+    def test_what_is_not_the_name_of_a_test(self):
+        for tests in ("none", "test_a", "test_a, test_b() (new)", "tests/test_a.py", "the existing suite stays green", "pytest tests -q", "test_of_a_later_step"):
+            with self.subTest(tests):
+                rc, out = self.scope(tests)
+                self.assertEqual(rc, 0, out)
+
+    def test_a_part_of_a_longer_name_is_not_the_test(self):
+        self.put("tests/test_long.py", "def test_missing_file():\n    assert 1\n")
+        self.assertEqual(self.scope("test_missing")[0], 1)
+
+
 class PlanTests(RepoCase):
     def check(self, files):
         errs, warns, _ = pl.check_text(STEP.format(files), self.root)

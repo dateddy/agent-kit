@@ -798,12 +798,6 @@ def install_guards(repo: Path, team: bool, ask=None) -> int:
     return max(code, c)
 
 
-def failures_header() -> str:
-    """FAILURES.md without the kit's own entries: the heading and the entry format."""
-    text = (KIT / "FAILURES.md").read_text(encoding="utf-8")
-    return text.partition("\n## 20")[0].rstrip() + "\n"
-
-
 def utf8_stdio() -> None:
     for s in (sys.stdout, sys.stderr):
         if hasattr(s, "reconfigure"):
@@ -936,7 +930,7 @@ def main() -> int:
     print(merge_gitattributes(repo))
     print(ensure_knowledge(repo))
     if not (repo / "FAILURES.md").exists():  # AGENTS.md asks for an entry per corrected mistake
-        write_raw(repo / "FAILURES.md", failures_header())
+        write_raw(repo / "FAILURES.md", (KIT / "templates" / "FAILURES.md").read_text(encoding="utf-8"))
         print(f"create {repo / 'FAILURES.md'}")
     code = max(mig, warn_old_hooks(repo) if not a.git_hooks else 0)
     settings = repo / ".claude" / ("settings.json" if a.team else "settings.local.json")

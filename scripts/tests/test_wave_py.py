@@ -24,7 +24,7 @@ CONFIG = {"notes": {"base_branch": "main"},
 
 
 def step(n, files, needs=None, **more):
-    lines = [f"### Step {n}: Make part {n}", f"- Files: {files}", f"- Contract: part {n}", f"- Tests: test_{n}", "- Out of scope: the rest"]
+    lines = [f"### Step {n}: Make part {n}", f"- Files: {files}", f"- Contract: part {n}", f"- Tests: check.py covers part {n}", "- Out of scope: the rest"]
     if needs is not None:
         lines.append(f"- Needs: {needs}")
     return "\n".join([*lines, *(f"- {k}: {v}" for k, v in more.items())]) + "\n"
