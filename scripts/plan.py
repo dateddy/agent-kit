@@ -42,6 +42,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -64,6 +65,7 @@ MANUAL = re.compile(r"\b(manual(ly)?|visually|by hand|eyeball|thủ công|xem b�
 # template placeholders look like "<step title>" (contain a space); generics do not (List<int>) or follow a name (Map<string, number>)
 PLACEHOLDER = re.compile(r"\b(TODO|TBD|FIXME|XXX)\b|\?\?\?|(?<![A-Za-z0-9])<[a-z][^<>\n]*\s[^<>\n]*>")
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
+REFUSAL = re.compile(r"(?<![\w/:.-])(no|not|don'?t|never|deny|denied|refuse|reject|cancel|skip|không|đừng|chưa|từ chối|huỷ|hủy)(?![\w/:.-])", re.I)
 LITE = re.compile(r"^[\s>*_-]*Lite[*_]*:[*_ \t]*([^\s<].*)$", re.M)
 MAX_STEPS_WARN = 8  # beyond this a plan is better split into separate tasks/branches
 MAX_STEPS_WAVES = 20  # the same for a plan with `Needs:`, whose steps go to subagents
@@ -134,11 +136,13 @@ def parse(text: str) -> dict:
 
 
 def split_files(s: str) -> list[tuple[str, bool]]:
-    """[(path, marked new)] of a Files value: separated by commas or lines, backticks and a trailing (new) removed."""
+    """[(path, marked new)] of a Files value: separated by commas or lines, backticks and a trailing (new) removed.
+    One spelling per file (src\\a.py, ./src/a.py -> src/a.py): the scope check and the waves compare these paths."""
     out = []
     for part in re.split(r"[,\n]", s.replace("`", "")):
-        path = NEW_MARK.sub("", part).strip()
+        path = NEW_MARK.sub("", part).strip().replace("\\", "/")
         if path:
+            path = (posixpath.normpath(path) + "/" * path.endswith("/")).replace("//", "/")
             out.append((path, bool(NEW_MARK.search(part))))
     return out
 
@@ -167,7 +171,7 @@ def needs(steps: list[dict]) -> dict[int, set[int]]:
     """Step number -> the steps it builds on: its `Needs:`, else every earlier step. Two steps that list the same file
     (or a directory and a file in it) are never independent, whatever the plan says."""
     def clash(a: str, b: str) -> bool:
-        a, b = a.rstrip("/"), b.rstrip("/")
+        a, b = a.rstrip("/").lower(), b.rstrip("/").lower()  # A.py and a.py are one file on Windows and macOS
         return a == b or a.startswith(b + "/") or b.startswith(a + "/") or fnmatch.fnmatchcase(a, b) or fnmatch.fnmatchcase(b, a)
 
     out: dict[int, set[int]] = {}
@@ -308,7 +312,11 @@ def check_text(text: str, r: Path) -> tuple[list[str], list[str], dict]:
             errs.append(f"{tag}: Commit: must be a Conventional Commit subject, e.g. feat(search): add a cache")
         files = split_files(s.get("Files", ""))
         for fp, new in files:
-            if any(c in fp for c in "*?"):
+            if fp.startswith(("/", "../", "~")) or fp == ".." or re.match(r"[A-Za-z]:", fp):
+                errs.append(f"{tag}: '{fp}' is not in the repository — Files: takes paths relative to its root")
+            elif not fp.strip("*./"):
+                errs.append(f"{tag}: '{fp}' is the whole repository, so the scope check would check nothing — list the files")
+            elif any(c in fp for c in "*?"):
                 warns.append(f"{tag}: glob '{fp}' — list concrete files so the executor does not search")
             elif not new and fp not in made and not (r / fp).exists() and not deleted_on_branch(fp, r):
                 errs.append(f"{tag}: '{fp}' does not exist — fix the path or mark it '(new)'")
@@ -427,8 +435,12 @@ def cmd_apply(a, r):
     # a step that did not change keeps its tick, whatever its number is now
     applied, note = load_json(r / APPLIED), notes_dir(r) / "tasks" / f"{ak.slug(branch)}.md"
     old = applied.get(branch) or []
-    done = {old[n - 1] for n in ticked_steps(read(note) if note.is_file() else "") if n <= len(old)}
-    kept = [s["n"] for s in plan["steps"] if digest(s) in done]
+    done = [old[n - 1] for n in sorted(ticked_steps(read(note) if note.is_file() else "")) if n <= len(old)]
+    kept = []
+    for s in plan["steps"]:
+        if digest(s) in done:  # once per tick: a second step with the same text is new work
+            done.remove(digest(s))
+            kept.append(s["n"])
     args = ["task", "--goal", plan["goal"], "--reset-plan"]
     for s in plan["steps"]:
         args += ["--plan", s["title"]]
@@ -514,7 +526,7 @@ def hook_answers(data: dict, r: Path) -> int:
         text = ", ".join(map(str, answer)) if isinstance(answer, list) else str(answer or "")
         for o in q.get("options") or []:
             label = str(as_dict(o).get("label", ""))
-            if grant_re().match(label) and re.search(rf"(?:^|,\s*){re.escape(label)}(?=,|$)", text):
+            if grant_re().match(label) and not REFUSAL.search(label) and re.search(rf"(?:^|,\s*){re.escape(label)}(?=,|$)", text):
                 picked.append(label.split()[0])
     return tell_grants(picked, data, r)
 

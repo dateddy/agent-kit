@@ -1524,9 +1524,11 @@ class ApprovalTests(unittest.TestCase):
         self.state("run.json", run)
         for cmd in ("git stash", "git switch main", "git checkout .", "cd . && git reset", "git merge x"):
             self.assertIn("other agents are working", self.bash(cmd, agent_id="a1")[1], cmd)
-        self.assertIn("commit:main", self.bash("git commit -m x", agent_id="a1")[1], "only because the branch is main")
+        self.assertIn("commit:main", self.bash("git commit -m x -- a", agent_id="a1")[1], "only because the branch is main")
         subprocess.run(["git", "switch", "-q", "-c", "feat/x"], cwd=self.repo, env=self.env, check=True)
         self.assertEqual(self.bash("git add a && git commit -m x -- a", agent_id="a1")[0], "allow", "a task branch takes commits from everyone")
+        for cmd in ("git add -A", "git add .", "git commit -m x", "git commit -am x", "git commit --amend --no-edit", "git commit -m x -- ."):
+            self.assertIn("Name yours", self.bash(cmd, agent_id="a1")[1], f"{cmd}: it takes the half-done files of the others")
         for cmd in ("git status", "git diff", "git stash list", "git log -3"):
             self.assertEqual(self.bash(cmd, agent_id="a1")[0], "allow", cmd)
         self.assertEqual(self.bash("git switch -c feat/y")[0], "allow")                                 # the main session

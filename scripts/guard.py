@@ -991,7 +991,10 @@ class Judge:
             self.record(_block(f"BLOCK: 'git -c {hooks_override}' redirects the git hooks. Do not bypass the hooks."))
         if self.shared and not git_dir and sub in _SHARED_TREE and not (sub == "stash" and args[:1] in (["list"], ["show"])):
             self.record(_block(f"BLOCK: other agents are working in this work tree right now; 'git {sub}' would change files or the index "
-                               "under them. Leave git to the main session: it commits each step when the wave is done."))
+                               "under them. Your own files you may commit: git commit -m \"<subject>\" -- <files>"))
+        if self.shared and not git_dir and sub in ("commit", "add") and sweeps(sub, args):
+            self.record(_block(f"BLOCK: other agents are working in this work tree right now; this 'git {sub}' would take their half-done "
+                               "files too. Name yours: git add <new files> && git commit -m \"<subject>\" -- <files>"))
         if sub in ("switch", "checkout"):
             if not git_dir:
                 self.track_switch(sub, args)
@@ -1229,6 +1232,16 @@ def parse_opts(args: list[str]) -> tuple[list[str], list[str], Optional[list[str
         else:
             operands.append(a)
     return flags, operands, after
+
+
+def sweeps(sub: str, args: list[str]) -> bool:
+    """git add / git commit that takes more than the files it names."""
+    flags, operands, after = parse_opts(args)
+    names = [*operands, *(after or [])]
+    everything = not names or any(n in (".", "*", ":/", "./") for n in names)
+    if sub == "add":
+        return everything and not set(flags) & {"-n", "--dry-run"}
+    return everything or bool(set(flags) & {"-a", "--all", "--amend"})
 
 
 def guard_hooks_bypass(sub: str, args: list[str]) -> Decision:
@@ -1949,9 +1962,12 @@ def grant_covers(grants: list[str], wanted: str, top: str) -> bool:
 def running_steps(top: str) -> list[int]:
     """The plan steps that subagents are working on right now ([] when no wave runs)."""
     data = _load_json(os.path.join(top, RUN_STATE))
-    if not isinstance(data, dict) or time.time() - float(data.get("updated") or 0) > WAVE_HOURS * 3600:
+    if not isinstance(data, dict):
         return []
-    return [int(n) for n in data.get("running") or []]
+    at, running = data.get("updated"), data.get("running")
+    if not isinstance(at, (int, float)) or not isinstance(running, list) or time.time() - at > WAVE_HOURS * 3600:
+        return []
+    return [n for n in running if isinstance(n, int)]
 
 
 def _append(top: str, rel: str, entry: dict) -> None:
@@ -2137,7 +2153,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     if handler is None:
         _out(sys.stderr, USAGE)
         return 1
-    return handler(argv[1:])
+    try:
+        return handler(argv[1:])
+    except Exception as e:  # Claude Code runs the command when a hook dies with exit 1: a crash of the guard must not be a yes
+        if len(argv) > 1 or handler is cmd_stats:
+            raise
+        _out(sys.stdout, ask_json(f"The guard failed on this call ({type(e).__name__}: {str(e)[:120]}), so nothing was checked. Read it before you approve."))
+        return 0
 
 
 if __name__ == "__main__":

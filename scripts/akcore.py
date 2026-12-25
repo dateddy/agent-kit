@@ -312,13 +312,14 @@ def has_tool(cmd: str) -> bool:
 
 def run_argv(argv: list[str], cwd: Path, stdin: str | None = None) -> tuple[int, str]:
     """Run a command, stdout and stderr merged; (exit code, text)."""
-    p = subprocess.run(exec_argv(argv), cwd=cwd, input=stdin, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    given = {"stdin": subprocess.DEVNULL} if stdin is None else {"input": stdin}  # a tool that reads the terminal would wait for ever
+    p = subprocess.run(exec_argv(argv), cwd=cwd, **given, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        encoding="utf-8", errors="replace", env=CHILD_ENV)
     return p.returncode, p.stdout
 
 
 def run_shell(cmd: str, cwd: Path) -> tuple[int, str]:
-    p = subprocess.run(cmd, shell=True, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=CHILD_ENV)
+    p = subprocess.run(cmd, shell=True, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=CHILD_ENV)
     return p.returncode, p.stdout.decode("utf-8", "replace")
 
 

@@ -282,5 +282,42 @@ class FailureTests(WaveCase):
         self.assertIn("git push origin main [push:main]", out)
 
 
+class WaveAttackTests(WaveCase):
+    def test_a_test_weakened_in_a_commit_of_the_subagent(self):
+        self.start(plan(step(1, "tests/test_x.py (new)", "none"), step(2, "tests/test_x.py", "1")))
+        self.wv("next")
+        self.put("tests/test_x.py", "def test_x():\n    assert 1\n")
+        self.wv("done")
+        self.put("tests/test_x.py", "def test_x():\n    pass\n")
+        git(self.repo, "commit", "-q", "-m", "test: tidy up", "--", "tests/test_x.py")
+        self.assertIn("assertion REMOVED", self.wv("done", rc=2))
+        self.wv("done", "--tests-ok", "the contract says so")
+        self.assertIn("the contract says so", self.wv("finish"))
+
+    def test_a_plan_that_changes_under_the_wave(self):
+        two = plan(step(1, "a.txt (new)", "none"), step(2, "b.txt (new)", "none"))
+        self.start(two)
+        self.assertIn("2 subagents", self.wv("next"))
+        self.apply(plan(step(1, "a.txt (new)", "none"), step(2, "c.txt (new)", "1")))
+        out = self.wv("next")
+        self.assertIn("Step 1", out)
+        self.assertNotIn("Step 2 of the plan", out)
+
+    def test_a_setting_of_the_wrong_type(self):
+        self.start(cfg={"waves": {"max_parallel": "many"}})
+        self.assertIn("2 waves", self.wv("show"))
+
+    def test_the_review_file_has_an_end(self):
+        self.start(plan(step(1, "big/", "none")).replace("big/", "big/ (new)"))
+        self.wv("next")
+        for i in range(14):
+            self.put(f"big/{i:02}.txt", f"line {i}\n" * 5000)
+        self.wv("done")
+        self.wv("review")
+        text = (self.repo / ".agentkit/state/review.md").read_text(encoding="utf-8")
+        self.assertLess(len(text), 470_000)
+        self.assertIn("big/13.txt: not shown, the diff is too long; run: git diff", text)
+
+
 if __name__ == "__main__":
     unittest.main()

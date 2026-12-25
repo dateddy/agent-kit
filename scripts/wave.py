@@ -42,6 +42,7 @@ IMPLEMENTER, REVIEWER = "ak-implementer", "ak-reviewer"
 MAX_FAIL_LINES = 45
 MAX_ATTEMPTS = 3        # failed checks of one wave before the user has to decide: a loop that does not converge only burns tokens
 MAX_FILE_DIFF = 40_000  # characters of one file's diff in the review file
+MAX_REVIEW = 400_000    # of all files together, about 100k tokens
 SUBJECT_MAX = 72
 REVIEW = Path(".agentkit") / "state" / "review.md"
 LOCKS = re.compile(r"(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|uv\.lock|poetry\.lock|Cargo\.lock|go\.sum)$|\.(ipynb|csv|jsonl|svg|min\.js)$")
@@ -78,7 +79,9 @@ class Run:
     # ---- state
     @property
     def running(self) -> list[int]:
-        return [n for n in self.state.get("running") or [] if n in self.steps]
+        """The steps the subagents have. A step whose text the plan has changed since is not theirs any more: it starts again."""
+        given = self.state.get("given") or {}
+        return [n for n in self.state.get("running") or [] if n in self.steps and given.get(str(n)) == pl.digest(self.steps[n])]
 
     def save(self, **values) -> None:
         self.state.update(values, updated=int(time.time()))
@@ -87,7 +90,8 @@ class Run:
     # ---- the plan
     def waves(self, done: set[int]) -> list[list[int]]:
         """The waves still to run, given the finished steps."""
-        cap = max(1, int(self.cfg.get("waves.max_parallel", 4)))
+        cap = self.cfg.get("waves.max_parallel", 4)
+        cap = max(1, cap) if isinstance(cap, int) else 4
         done, out = set(done), []
         while len(done) < len(self.steps):
             ready = [n for n in sorted(self.steps) if n not in done and self.needs[n] <= done][:cap]
@@ -160,7 +164,7 @@ def cmd_next(a, r: Run) -> int:
         if not waves:
             print("Every step is done. Next: wv review")
             return OK
-        r.save(running=waves[0], wave=int(r.state.get("wave") or 0) + 1, attempts=0, base=r.head())
+        r.save(running=waves[0], given={str(n): pl.digest(r.steps[n]) for n in waves[0]}, wave=int(r.state.get("wave") or 0) + 1, attempts=0, base=r.head())
         mine = [f for n in waves[0] for f in r.files(n)]
         dirty = [f for f in r.uncommitted() if not verify.in_plan(f, mine)]
         if dirty:
@@ -223,6 +227,7 @@ def cmd_done(a, r: Run) -> int:
         raise Stop("no wave is running. Start one: wv next")
     if a.trailer:
         r.state["trailers"] = a.trailer
+    r.save()  # the guards count a wave as abandoned when its file is old
     now = r.running
     changed = r.uncommitted()
     in_commits = ak.git_lines(["diff", "--name-only", f"{r.state.get('base')}..HEAD"], r.root)
@@ -235,17 +240,18 @@ def cmd_done(a, r: Run) -> int:
             r.script("verify.py", "--edit", f)
     last = len(r.ticked | set(now)) == len(r.steps)
     full = last or str(r.cfg.get("waves.check", "affected")) == "full"
-    rc, out = r.script("verify.py", *([] if full else ["--affected"]))
+    since = ["--since", r.state["base"]] if r.state.get("base") else []  # a subagent may have committed: its test changes count too
+    rc, out = r.script("verify.py", *since, *([] if full else ["--affected"]))
     if rc != 1 and not full and (verify.NO_AFFECTED in out or verify.NOT_NARROWED in out):
         full = True  # no test looked at this wave: a commit nobody checked costs more than one full run
-        rc, out = r.script("verify.py")
+        rc, out = r.script("verify.py", *since)
     notes = list(r.state.get("notes") or [])
     if rc == 1:
         return report_failure(r, out)
     if rc == 2 and "NOTHING VERIFIED" in out:
         notes.append(f"wave {r.state['wave']}: no lint, type or test command ran, so nothing was verified")
     elif rc == 2:
-        found = [x.strip() for x in out.splitlines() if re.match(r"\s+(test file DELETED|skip/xfail ADDED|assertion REMOVED)", x)]
+        found = [x.strip() for x in out.splitlines() if re.match(r"\s+(test file (DELETED|MOVED)|test REMOVED|skip/xfail ADDED|assertion REMOVED)", x)]
         if not a.tests_ok:
             print("\n".join(found[:20]))
             print("WARN: tests were removed or weakened; nothing is committed. Does the Contract of the step ask for it?\n"
@@ -298,14 +304,18 @@ def review_base(r: Run) -> str:
 def cmd_review(a, r: Run) -> int:
     base = review_base(r)
     names = [f for f in ak.git_lines(["diff", "--name-only", base], r.root) if not f.startswith((".agentkit/", ".claude/"))]
+    room = MAX_REVIEW
     parts = [pl.read(r.plan_file).strip(), "", f"# Diff of {r.branch} against {base[:10]}", "",
-             ak.git(["diff", "--stat=120", base, "--", *names], r.root)[1].strip() if names else "(no change)"]
+             ak.git(["diff", "--stat=120", base, "--", ".", ":(exclude).agentkit", ":(exclude).claude"], r.root)[1].strip() if names else "(no change)"]
     for f in names:
         text = "" if LOCKS.search(f) else ak.git(["diff", base, "--", f":(literal){f}"], r.root)[1]
-        if not text:
+        if text and room <= 0:
+            parts.append(f"\n## {f}: not shown, the diff is too long; run: git diff {base[:10]} -- {f}")
+        elif not text:
             parts.append(f"\n## {f}: generated or data, not shown")
         else:
             parts += ["", text if len(text) <= MAX_FILE_DIFF else text[:MAX_FILE_DIFF] + f"\n[cut: read {f} itself]"]
+            room -= len(parts[-1])
     body = "\n".join(parts) + "\n"
     pl.write_state(r.root / REVIEW, body)
     print(f"{REVIEW.as_posix()}: {len(names)} files, about {len(body) // 4000}k tokens")
@@ -321,9 +331,11 @@ def cmd_finish(a, r: Run) -> int:
         raise Stop(f"step {', '.join(map(str, left))} is not done. Next: wv next")
     if r.state.get("checked") != r.head() or r.uncommitted():
         rc, out = r.script("verify.py")
-        if rc:
+        if rc == 1:
             print(out)
             raise Stop("the tree changed after the last full vf, and vf does not pass now")
+        if rc:
+            r.state.setdefault("notes", []).append("the last vf passed with a warning: " + " · ".join(x.strip() for x in out.splitlines()[-12:] if x.strip()))
     print(f"DONE {r.plan['goal']}\nbranch {r.branch}, vf PASS on the last commit")
     print("\n".join(ak.git_lines(["log", "--oneline", "--no-decorate", f"{review_base(r)}..HEAD"], r.root)[:40]))
     if r.uncommitted():

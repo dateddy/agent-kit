@@ -82,6 +82,8 @@ jobs:
         run: python -m unittest scripts/tests/test_plan_py.py -v
       - name: Wave tests
         run: python -m unittest scripts/tests/test_wave_py.py -v
+      - name: Attack tests (holes found and closed)
+        run: python -m unittest scripts/tests/test_attacks_py.py -v
       - name: Verify engine tests
         shell: bash  # the tool stubs are bash scripts; same reason as the guard tests
         run: python -m unittest scripts/tests/test_verify_py.py -v

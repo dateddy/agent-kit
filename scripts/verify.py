@@ -8,6 +8,7 @@
   verify.py --edit [FILE]   PostToolUse hook: ruff check --fix + ruff format on that one file (FILE, or JSON on stdin)
   verify.py --stages a,b    only these stages (alias --only; names: format lint typecheck tests integrity diff-cover scope)
   verify.py --affected      tests: only those in the blast radius of the changed files (skips diff-cover)
+  verify.py --since REV     integrity: judge the test changes since REV instead of HEAD (wave.py: since the wave began)
   verify.py --detect        print the command each stage would run, and why
   verify.py --print-migrated-config   print the `verify` block equal to the current config (JSON, to paste; writes nothing)
 
@@ -62,8 +63,15 @@ HEAD_FIRST = {"format", "lint", "typecheck"}  # the useful part of these tools' 
 MAX_LINES = 15
 STOP_RE = re.compile(r'"stop_hook_active"\s*:\s*true')
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*\.py$|_test\.(py|go)$|\.(test|spec)\.[jt]sx?$")
-SKIP_RE = re.compile(r"(pytest\.mark\.(skip|xfail)|@unittest\.skip|\b(it|test|describe)\.(skip|todo)\(|"
-                     r"\bxit\(|\bxdescribe\(|t\.Skip\(|#\[ignore\]|pytest\.skip\()")
+SKIP_RE = re.compile(r"""pytest\.mark\.(skip|xfail)|pytest\.(skip|xfail|importorskip)\(|unittest\.(skip|expectedFailure)|\bSkipTest\b|\.skipTest\(|"""
+                     r"""\b(it|test|describe|suite|context)\.(skip|todo|only)\(|(?<![.\w])(xit|xtest|xdescribe)\(|(?<![.\w])(fit|fdescribe)\(\s*['"`]|"""
+                     r"""\bt\.Skip(f|Now)?\(|\#\[ignore|@Disabled\b|@Ignore\b|\bcollect_ignore""")
+DESELECT_RE = re.compile(r"--(ignore(-glob)?|deselect)\b|addopts.*\s-[km]\b")  # in a file of TEST_CONFIG
+TEST_CONFIG = ("pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", ".pytest.ini", "conftest.py", "package.json")
+TEST_DEF = re.compile(r"""^\s*(?:async\s+)?def\s+(test\w*)|^\s*func\s+(Test\w+)|(?<![.\w])(?:it|test)\(\s*['"`]([^'"`]+)""")
+CODE_FILES = [f"*.{x}" for x in "py pyi js jsx mjs cjs ts tsx mts cts vue svelte go rs java kt kts scala cs rb php swift c cc cpp h hpp toml cfg ini".split()]
+CODE_FILES += ["*package.json"]
+MAX_COMMITTED = 6  # lines about test changes in earlier commits of the branch
 
 
 RUFF_EXCLUDE = ["--extend-exclude", ".agentkit", "--extend-exclude", ".claude"]
@@ -139,6 +147,7 @@ class Ctx:
         self.root, self.cfg, self.mode, self.args = root, cfg, mode, args
         self.branch = ak.current_branch(root)
         self.base = cfg.base_ref()
+        self.head = ak.git(["rev-parse", "HEAD"], root)[1].strip()
         self.xml = str(cfg.verify("coverage_xml", ".agentkit/coverage.xml"))
         self.ignores = default_ignores(cfg, self.xml)
         self.changed: list[str] = []
@@ -469,32 +478,67 @@ def stage_tests(ctx: Ctx) -> Res:
     return res
 
 
-def tamper_check(ctx: Ctx) -> list[str]:
-    """Deleted test files, added skip/xfail markers and removed assertions vs HEAD (staged and unstaged)."""
+def test_changes(root: Path, rev: str) -> list[str]:
+    """What the work tree does to the tests compared with rev: test files deleted or moved away, tests and assertions removed,
+    skip/xfail markers added. The options pin the format of the diff: a user's diff.noprefix, an external diff tool or a
+    `-diff` attribute would otherwise hide a change."""
     notes: list[str] = []
-    for line in ak.git_lines(["diff", "HEAD", "--name-status"], ctx.root):
-        parts = line.split("\t")
-        if len(parts) >= 2 and TEST_PATH.search(parts[-1]) and parts[0].startswith("D"):
-            notes.append(f"test file DELETED: {parts[-1]}")
-    cur = None
-    for line in ak.git_lines(["diff", "HEAD", "-U0"], ctx.root):
-        if line.startswith("+++ b/"):
-            cur = line[6:]
-        elif line.startswith("+") and not line.startswith("+++") and SKIP_RE.search(line):
-            notes.append(f"skip/xfail ADDED in {cur}: {line[1:].strip()[:90]}")
-        elif line.startswith("-") and not line.startswith("---") and cur and TEST_PATH.search(cur) \
-                and re.search(r"\bassert\b|expect\(|assertEqual|assert_eq!", line):
-            notes.append(f"assertion REMOVED in {cur}: {line[1:].strip()[:90]}")
+    for line in ak.git_lines(["diff", "--name-status", "-M", rev], root):
+        code, *names = line.split("\t")
+        if not names or not TEST_PATH.search(names[0]):
+            continue
+        if code.startswith("D"):
+            notes.append(f"test file DELETED: {names[0]}")
+        elif code.startswith("R") and not TEST_PATH.search(names[-1]):
+            notes.append(f"test file MOVED out of the tests: {names[0]} -> {names[-1]}")
+    cur, gone = "", False
+    removed: dict[str, str] = {}
+    added: set[str] = set()
+    for line in ak.git_lines(["diff", "-U0", "-M", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+                              rev, "--", *CODE_FILES], root):
+        head = re.match(r'\+\+\+ (?:"?b/(.*?)"?\t?$|/dev/null)', line)
+        if head:
+            cur, gone = head[1] or "", not head[1]
+        elif gone or line.startswith("---"):
+            continue
+        elif line.startswith("+"):
+            if skips(cur, line[1:]):
+                notes.append(f"skip/xfail ADDED in {cur}: {line[1:].strip()[:90]}")
+            added.update(m[m.lastindex] for m in TEST_DEF.finditer(line[1:]))
+        elif line.startswith("-") and TEST_PATH.search(cur):
+            if re.search(r"\bassert\b|expect\(|assert[A-Z]\w*\(|assert_\w+|\braises\(", line):
+                notes.append(f"assertion REMOVED in {cur}: {line[1:].strip()[:90]}")
+            removed.update({m[m.lastindex]: cur for m in TEST_DEF.finditer(line[1:])})
+    lost = [name for name in removed if name not in added]
+    if len(lost) > len(added - set(removed)):  # as many new names as lost ones: renamed
+        notes += [f"test REMOVED in {removed[name]}: {name[:80]}" for name in lost]
+    for f in ak.git_lines(["ls-files", "--others", "--exclude-standard"], root):
+        if TEST_PATH.search(f):
+            notes += [f"skip/xfail ADDED in {f} (new): {x.strip()[:90]}" for x in read(root / f).splitlines() if skips(f, x)]
     return list(dict.fromkeys(notes))
 
 
+def skips(file: str, line: str) -> bool:
+    return bool(SKIP_RE.search(line) or (Path(file).name in TEST_CONFIG and DESELECT_RE.search(line)))
+
+
 def stage_integrity(ctx: Ctx) -> Res:
+    """WARN for changes to tests since HEAD (or --since): nobody has seen them yet. Those in earlier commits of the branch are
+    listed but do not fail the run again: the user was asked when they were new, or finds them here before the merge."""
     if ctx.args.no_guard:
         return Res("SKIP", "--no-guard")
-    notes = tamper_check(ctx)
-    if not notes:
-        return Res("PASS")
-    return Res("WARN", f"{len(notes)} finding(s)", "\n".join("  " + n for n in notes))
+    since = ctx.args.since or "HEAD"
+    if ctx.args.since and ak.git(["rev-parse", "--verify", "-q", f"{since}^{{commit}}"], ctx.root)[0] != 0:
+        return Res("FAIL", detail=f"--since: '{since}' is not a commit")
+    notes = test_changes(ctx.root, since)
+    start = ak.git(["merge-base", ctx.base, "HEAD"], ctx.root)[1].strip() if ctx.base else ""
+    before = [n for n in test_changes(ctx.root, start) if n not in notes] if start and start != ctx.head else []
+    lines = [f"  {n}" for n in notes]
+    if before:
+        lines += [f"  already committed on this branch ({len(before)}):", *(f"    {n}" for n in before[:MAX_COMMITTED])]
+        lines += [f"    (+{len(before) - MAX_COMMITTED} more)"] if len(before) > MAX_COMMITTED else []
+    note = f"{len(notes)} finding(s)" if notes else f"{len(before)} test change(s) in earlier commits" if before else ""
+    return Res("WARN" if notes else "PASS", note, "\n".join(lines))
 
 
 # ---------------------------------------------------------------- changed files the coverage report does not know
@@ -650,8 +694,11 @@ def mentions(text: str, path: str) -> bool:
 
 
 def in_plan(path: str, allowed: list[str]) -> bool:
+    """path is a file of the plan, or lies in a directory of it. On Windows the case of the letters does not matter."""
+    path = path.lower() if ak.IS_NT else path
     for p in allowed:
-        if path == p or (p.endswith("/") and path.startswith(p)) or fnmatch.fnmatchcase(path, p):
+        p = p.lower() if ak.IS_NT else p
+        if path == p or path.startswith(p.rstrip("/") + "/") or fnmatch.fnmatchcase(path, p):
             return True
     return False
 
@@ -911,6 +958,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--stages", "--only", dest="stages", metavar="LIST")
     ap.add_argument("--affected", action="store_true")
     ap.add_argument("--detect", action="store_true")
+    ap.add_argument("--since", metavar="REV", help="integrity: also judge the test changes committed after REV (default: HEAD)")
     ap.add_argument("--no-guard", action="store_true", help="skip the integrity stage")
     ap.add_argument("--print-migrated-config", action="store_true", help="print the verify block equal to the current config")
     return ap
