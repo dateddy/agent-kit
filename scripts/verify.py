@@ -71,6 +71,7 @@ TEST_CONFIG = ("pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", ".pytest.
 TEST_DEF = re.compile(r"""^\s*(?:async\s+)?def\s+(test\w*)|^\s*func\s+(Test\w+)|(?<![.\w])(?:it|test)\(\s*['"`]([^'"`]+)""")
 CODE_FILES = [f"*.{x}" for x in "py pyi js jsx mjs cjs ts tsx mts cts vue svelte go rs java kt kts scala cs rb php swift c cc cpp h hpp toml cfg ini".split()]
 CODE_FILES += ["*package.json"]
+NOT_OURS = [":(exclude).agentkit", ":(exclude).claude"]  # an upgrade of the kit is no change of the tests
 MAX_COMMITTED = 6  # lines about test changes in earlier commits of the branch
 
 
@@ -483,7 +484,7 @@ def test_changes(root: Path, rev: str) -> list[str]:
     skip/xfail markers added. The options pin the format of the diff: a user's diff.noprefix, an external diff tool or a
     `-diff` attribute would otherwise hide a change."""
     notes: list[str] = []
-    for line in ak.git_lines(["diff", "--name-status", "-M", rev], root):
+    for line in ak.git_lines(["diff", "--name-status", "-M", rev, "--", ".", *NOT_OURS], root):
         code, *names = line.split("\t")
         if not names or not TEST_PATH.search(names[0]):
             continue
@@ -495,7 +496,7 @@ def test_changes(root: Path, rev: str) -> list[str]:
     removed: dict[str, str] = {}
     added: set[str] = set()
     for line in ak.git_lines(["diff", "-U0", "-M", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
-                              rev, "--", *CODE_FILES], root):
+                              rev, "--", *CODE_FILES, *NOT_OURS], root):
         head = re.match(r'\+\+\+ (?:"?b/(.*?)"?\t?$|/dev/null)', line)
         if head:
             cur, gone = head[1] or "", not head[1]
@@ -512,7 +513,7 @@ def test_changes(root: Path, rev: str) -> list[str]:
     lost = [name for name in removed if name not in added]
     if len(lost) > len(added - set(removed)):  # as many new names as lost ones: renamed
         notes += [f"test REMOVED in {removed[name]}: {name[:80]}" for name in lost]
-    for f in ak.git_lines(["ls-files", "--others", "--exclude-standard"], root):
+    for f in ak.git_lines(["ls-files", "--others", "--exclude-standard", "--", ".", *NOT_OURS], root):
         if TEST_PATH.search(f):
             notes += [f"skip/xfail ADDED in {f} (new): {x.strip()[:90]}" for x in read(root / f).splitlines() if skips(f, x)]
     return list(dict.fromkeys(notes))

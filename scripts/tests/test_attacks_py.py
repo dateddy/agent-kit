@@ -242,6 +242,7 @@ class TestChangeTests(RepoCase):
     def test_ordinary_work_is_no_finding(self):
         self.put("tests/test_a.py", TWO_TESTS.replace("test_b", "test_better_name") + "\n\ndef test_c():\n    assert 3\n")
         self.put("m.py", "model.fit('x')\nqs.only('id')\n")
+        self.put(".agentkit/scripts/verify.py", 'SKIP = "pytest.mark.skip"\n')
         self.put("doc.md", "Use `pytest.mark.skip` or `it.only(` with care\n")
         self.git("add", "-A")
         self.assertEqual(self.changes(), "")
