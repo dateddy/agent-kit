@@ -4,6 +4,7 @@
   guard.py bash [COMMAND...]     judge a shell command (git rules); no arguments = Claude Code PreToolUse JSON on stdin
                                  (tool_name "PowerShell": the command is read as PowerShell)
   guard.py edit [PATH]           judge a file edit (writes outside the repo); no argument = PreToolUse JSON on stdin
+  guard.py stats                 what the guards asked and blocked in this repository so far
 
 Exit-code convention: see scripts/guard-git.sh (hook mode: 0 allow/ask, 2 BLOCK; argument mode: 0 allow/ask, 1 BLOCK).
 stdout carries nothing but the "ask" JSON; every other message goes to stderr.
@@ -18,6 +19,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any, Optional, Tuple
 
 SEP = "\x1f"  # command separator inside a token list; same character as the bash version
@@ -29,12 +31,14 @@ Tok = Tuple[str, str]  # (kind, text); kind: word | op | redir | redir_in | dup
 def lex(s: str) -> list[Tok]:
     """Quote-aware tokens of s. Kinds: word; op (&& || ; | |& & newline ( ) backtick, text kept);
     redir (> >> >| >& 2> 2>> &> &>>: its target is the next word token); redir_in (< << <<<);
-    dup (2>&1, >&2: fd duplication, no file target, not a separator)."""
+    dup (2>&1, >&2: fd duplication, no file target, not a separator);
+    heredoc (the body of a `<<WORD` that is closed: text the command reads, not commands; it stands before the newline op)."""
     toks: list[Tok] = []
     cur: list[str] = []
     q = ""
     have = False
     i, n = 0, len(s)
+    line0 = 0  # index in toks where the current command line starts
 
     def flush() -> None:
         nonlocal cur, have
@@ -61,7 +65,18 @@ def lex(s: str) -> list[Tok]:
                 have = True
         elif c in " \t":
             flush()
-        elif c in "\n;()`":
+        elif c == "\n":
+            flush()
+            marks = [t[1] for k, t in enumerate(toks) if k > line0 and t[0] == "word" and toks[k - 1] == ("redir_in", "<<")]
+            for mark in marks:
+                body, end = heredoc_body(s, i + 1, mark)
+                if end < 0:  # never closed: `$((1<<2))`, or half a command. Read on as usual
+                    break
+                toks.append(("heredoc", body))
+                i = end
+            toks.append(("op", c))
+            line0 = len(toks)
+        elif c in ";()`":
             flush()
             toks.append(("op", c))
         elif c == ">" or (c == "&" and s[i + 1:i + 2] == ">"):
@@ -114,6 +129,22 @@ def lex(s: str) -> list[Tok]:
         i += 1
     flush()
     return toks
+
+
+def heredoc_body(s: str, start: int, mark: str) -> tuple[str, int]:
+    """(body, index of the newline that ends the closing line, or len(s)) of a heredoc whose body starts at `start`;
+    ("", -1) when no line closes it. A mark that starts with "-" is `<<-WORD`: leading tabs do not count."""
+    dash = mark.startswith("-")
+    word = mark[1:] if dash else mark
+    pos = start
+    while word and pos < len(s):
+        nl = s.find("\n", pos)
+        end = len(s) if nl == -1 else nl
+        line = s[pos:end].rstrip("\r")
+        if (line.lstrip("\t") if dash else line) == word:
+            return s[start:pos], end
+        pos = end + 1
+    return "", -1
 
 
 def lex_ps(s: str) -> list[Tok]:
@@ -214,7 +245,7 @@ def tokenize(s: str) -> list[str]:
     for kind, text in lex(s):
         if kind == "op":
             out.extend([SEP, SEP] if text == "|&" else [SEP])
-        elif kind != "dup":
+        elif kind not in ("dup", "heredoc"):
             out.append(text)
     return out
 
@@ -223,7 +254,8 @@ def seg_ops(s: str, ps: bool = False) -> list[tuple[list[str], list[tuple[str, s
     """Segments of s as (words, redirects [(op, target)], operator that ends the segment, "" for the last).
     ps: s is PowerShell.
 
-    Output redirects leave `words` and become (op, target); an input redirect's target stays a word. Empty segments are dropped.
+    Output redirects leave `words` and become (op, target); an input redirect's target stays a word; the body of a heredoc
+    becomes ("<<", body). Empty segments are dropped.
     """
     out: list[tuple[list[str], list[tuple[str, str]], str]] = []
     words: list[str] = []
@@ -246,6 +278,8 @@ def seg_ops(s: str, ps: bool = False) -> list[tuple[list[str], list[tuple[str, s
             if pending:
                 redirs.append((pending, ""))
             pending = text
+        elif kind == "heredoc":
+            redirs.append(("<<", text))
         elif kind == "word":
             if pending:
                 redirs.append((pending, text))
@@ -456,18 +490,21 @@ def glob_match(pattern: str, text: str) -> bool:
 MAX_DEPTH = 3  # how many levels of `bash -c` / `eval` are looked into
 
 _ENV_ASSIGN = re.compile(r"[A-Za-z_].*=", re.S)
-_SKIP_WORDS = frozenset(("env", "command", "exec", "nohup", "time", "sudo"))
+_SKIP_WORDS = frozenset(("env", "command", "exec", "nohup", "time", "sudo",
+                         "do", "then", "else", "elif", "if", "while", "until", "!", "{"))  # and the words that open a shell block
 _SHELLS = frozenset(("bash", "sh", "zsh", "dash"))
 _SHELL_C_FLAG = re.compile(r"-[A-Za-z].*c", re.S)  # -lc, -ec, ... (plain -c is tested separately)
 _GIT_SKIP2 = frozenset(("-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"))
 
 
 class Decision:
-    """What a rule decided: kind is "allow", "ask" or "block"; message is shown to the model or the user."""
+    """What a rule decided: kind is "allow", "ask" or "block"; message is shown to the model or the user; grant is the
+    approval (`push:main`, `write:C:/x/y`) that answers an ask in advance, "" when nothing can."""
 
-    def __init__(self, kind: str, message: str = "") -> None:
+    def __init__(self, kind: str, message: str = "", grant: str = "") -> None:
         self.kind = kind
         self.message = message
+        self.grant = grant
 
     def __repr__(self) -> str:
         return f"Decision({self.kind!r}, {self.message!r})"
@@ -480,10 +517,16 @@ class Judge:
     """Walks a command line and collects the decisions of the rules.
 
     `branch` is the branch later segments are judged on; `git switch/checkout` earlier in the same
-    command line moves it. The first block wins, then the first ask (see decision()).
+    command line moves it. The first block wins, then the first ask (see decision()). Variables that the command line
+    itself sets (`S=/tmp/x; cmd > $S/log`, `for f in a b`) are followed.
+    session: the Claude Code session, whose approvals count; shared: the caller is one of several agents in this work tree.
     """
 
-    def __init__(self, cfg: Config, branch: str, cwd: Optional[str] = None) -> None:
+    def __init__(self, cfg: Config, branch: str, cwd: Optional[str] = None, session: str = "", shared: bool = False) -> None:
+        self.session, self.shared = session, shared
+        self.vars: dict[str, list[Optional[str]]] = {}  # name -> every value it was given; None: one the guard cannot tell
+        self.pipefail = False
+        self._grants: Optional[list[str]] = None
         self.cfg = cfg
         self.branch = branch
         self.cwd0 = cwd or os.getcwd()  # where the command starts; `cd <literal>` moves self.cwd
@@ -498,8 +541,16 @@ class Judge:
     def record(self, d: Decision) -> None:
         if d.kind == "block" and self.first_block is None:
             self.first_block = d
-        elif d.kind == "ask" and self.first_ask is None:
+        elif d.kind == "ask" and self.first_ask is None and not self.granted(d.grant):
             self.first_ask = d
+
+    def granted(self, grant: str) -> bool:
+        """The user has approved this in advance (Approvals)."""
+        if not grant:
+            return False
+        if self._grants is None:
+            self._grants = load_grants(self.repo().top, self.session)
+        return grant_covers(self._grants, grant, self.repo().top)
 
     def decision(self) -> Decision:
         return self.first_block or self.first_ask or ALLOW
@@ -516,11 +567,109 @@ class Judge:
 
     def scan(self, cmd: str, depth: int, ps: bool = False) -> None:
         """Judge every command in cmd, in order; ps: cmd is PowerShell."""
-        for words, redirs, op in seg_ops(cmd, ps):
+        segs = seg_ops(cmd, ps)
+        for k, (words, redirs, op) in enumerate(segs):
             if ps:
-                words = ps_command([self.ps_expand(w) for w in words])
-                redirs = [(o, self.ps_expand(t)) for o, t in redirs]
-            self.check_segment(depth, words, op, redirs, ps)
+                raw = [self.ps_expand(w) for w in words]
+                self.ps_assign(words, raw)
+                if op == "|" and is_verify_command(ps_command(raw)) and not keeps_verdict(segs[k + 1:]):
+                    self.record(guard_verify_pipe())
+                self.check_segment(depth, ps_command(raw), op, [(o, self.ps_expand(t)) for o, t in redirs], ps)
+                continue
+            if words[:1] == ["set"] and "pipefail" in words:
+                self.pipefail = True
+            if op in ("|", "|&") and not (self.pipefail or keeps_verdict(segs[k + 1:])) and is_verify_command(strip_prefix(words)):
+                self.record(guard_verify_pipe())
+            bodies = [t for o, t in redirs if o == "<<"]
+            if bodies:
+                self.check_heredoc(depth, strip_prefix(words), bodies, strip_prefix(segs[k + 1][0]) if op == "|" and k + 1 < len(segs) else [])
+                redirs = [r for r in redirs if r[0] != "<<"]
+            following = " ".join(segs[k + 1][0]) if op == "(" and k + 1 < len(segs) else ""
+            if self.assign(words, following):
+                if redirs:
+                    self.check_segment(depth, [], op, redirs)
+                continue
+            for values in self.combinations([*words, *(t for _, t in redirs)]):
+                self.check_segment(depth, expand_words(words, values), op, [(o, expand_vars(t, values)) for o, t in redirs])
+
+    # ---- variables the command line sets itself
+    def set_var(self, name: str, value: Optional[str]) -> None:
+        """Every value counts, not only the last one: `[ x ] && S=a || S=b` may leave either."""
+        have = self.vars.setdefault(name, [])
+        if value not in have:
+            have.append(value)
+
+    def value_of(self, text: str) -> Optional[str]:
+        """text with the known variables and simple command substitutions replaced; None when something stays unknown."""
+        for rx, val in ((_MKTEMP, tempfile.gettempdir().replace("\\", "/") + "/mktemp"), (_PWD, self.cwd if self.cwd_known else "")):
+            m = rx.match(text)
+            if m and val:
+                text = val + text[m.end():]
+        m = _CYGPATH.fullmatch(text)
+        if m:
+            text = m[2].replace("\\", "/")
+        for values in self.combinations([text]):
+            text = expand_vars(text, values)
+            break
+        return None if _has_variable(text) else text
+
+    def assign(self, words: list[str], following: str) -> bool:
+        """Follow NAME=value, export NAME=value, `for NAME in ...` and `read NAME`. True when the segment does nothing else.
+        following: the words after `$(`, when the segment ends there (`S=$(mktemp -d)`)."""
+        if words[:1] == ["for"] and len(words) > 2 and words[2] == "in":
+            for w in words[3:] or [""]:
+                self.set_var(words[1], self.value_of(w) if w else None)
+            return True
+        w = words[1:] if words and words[0] in ("export", "local", "declare", "typeset", "readonly") else words
+        if strip_prefix(words)[:1] == ["read"]:
+            for name in strip_prefix(words)[1:]:
+                self.set_var(name, None)
+            return True
+        pairs = [_ASSIGN.match(x) for x in w if not x.startswith("-")]
+        if not pairs or not all(pairs):
+            return False
+        for m in pairs:
+            text = m[2]
+            if text == "$" and following:
+                text = f"$({following})"
+            self.set_var(m[1], self.value_of(text))
+        return True
+
+    def combinations(self, texts: list[str]) -> list[dict[str, str]]:
+        """The assignments under which a segment using these words is judged: one per value of a loop variable."""
+        out: list[dict[str, str]] = [{}]
+        for name in dict.fromkeys(m[1] or m[2] for t in texts for m in _VAR.finditer(t)):
+            values = self.vars.get(name)
+            if values is None:
+                env = (self.cwd if self.cwd_known else "") if name == "PWD" else os.environ.get(name, "") if name in _KNOWN_ENV else ""
+                values = [env.replace("\\", "/")] if env else [None]
+            if None in values or len(values) * len(out) > _MAX_COMBINATIONS:
+                continue  # stays a variable: the rules treat it as unresolved
+            out = [{**c, name: str(v)} for c in out for v in values]
+        return out
+
+    def ps_assign(self, words: list[str], raw: list[str]) -> None:
+        """$name = value of PowerShell, for a plain value."""
+        m = re.fullmatch(r"\$(\w+)(=?)(.*)", words[0], re.S) if words else None
+        if not m:
+            return
+        if m[2] and len(words) == 1:
+            value: Optional[str] = self.ps_expand(m[3])
+        elif not m[2] and len(words) > 1 and words[1] == "=":
+            value = raw[2] if len(raw) == 3 else None
+        else:
+            return
+        self.set_var("$" + m[1].lower(), None if value is None or not value or _has_variable(value) else value)
+
+    def check_heredoc(self, depth: int, words: list[str], bodies: list[str], piped_to: list[str]) -> None:
+        """The body of a heredoc is commands when a shell reads it. Code for another interpreter is only searched for protected files."""
+        progs = [_base(w) for w in [*words, *piped_to]]
+        for body in bodies:
+            if _base((words or [""])[0]) in _SHELLS or _base((piped_to or [""])[0]) in _SHELLS:
+                if depth < MAX_DEPTH:
+                    self.scan(body, depth + 1)
+            elif any(p.startswith("python") or p in _INTERPRETERS for p in progs):
+                self.check_reads(re.findall(r"[^\s'\"`(),;=\[\]{}<>|]+", body))
 
     def ps_expand(self, word: str) -> str:
         """word with $env:NAME, $HOME and $PWD replaced where the guard knows the value."""
@@ -530,7 +679,10 @@ class Judge:
             if m[2].lower() == "home":
                 return home_dir()
             return self.cwd if self.cwd_known else m[0]
-        return re.sub(r"\$(?:env:(\w+)|(home|pwd)\b)", value, word, flags=re.I)
+        def own(m: "re.Match[str]") -> str:
+            values = self.vars.get("$" + m[1].lower(), [None])
+            return values[0] if len(values) == 1 and values[0] is not None else m[0]
+        return re.sub(r"\$(\w+)\b(?!:)", own, re.sub(r"\$(?:env:(\w+)|(home|pwd)\b)", value, word, flags=re.I))
 
     def repo_branch(self) -> str:
         """The branch git commands are judged on: self.branch, looked up again when a `cd` went to another repository."""
@@ -591,7 +743,11 @@ class Judge:
         if not target or target in _DEVICE_OK:
             return
         if _has_variable(target):
-            if destructive:
+            # writing (not deleting) `known/dir/$name`: the directory tells enough
+            known = re.split(r"[$`]", target)[0].rpartition("/")[0]
+            if known and label not in _DESTRUCTIVE_PROGS and (self.cwd_known or _anchored(known)):
+                self.record(write_decision(resolve_path(known + "/x", self.cwd), self.repo(), self.cfg, self.rules()))
+            elif destructive:
                 self.record(_destructive(self.cfg, label, f"its target has a variable the guard cannot resolve: {target}"))
             return
         if not self.cwd_known and not _anchored(target):
@@ -612,7 +768,7 @@ class Judge:
                 lost += [x for x in unrecoverable(path) if x not in lost]
         if lost:
             more = f" (+{len(lost) - 3} more)" if len(lost) > 3 else ""
-            self.record(_destructive(self.cfg, label, f"git cannot bring back {', '.join(lost[:3])}{more}"))
+            self.record(_destructive(self.cfg, label, f"git cannot bring back {', '.join(lost[:3])}{more}", f"delete:{resolve_path(full, self.cwd)}"))
 
     def check_reads(self, words: list[str]) -> None:
         """Any word that resolves to a path matching fs.deny_read (and not fs.allow_read) is blocked."""
@@ -690,8 +846,6 @@ class Judge:
         else:
             self.check_fs(w, i, redirs or [], op)
         prog = _base(w[i]) if ps else w[i].rsplit("/", 1)[-1]
-        if op in ("|", "|&") and is_verify_command(w[i:]):
-            self.record(guard_verify_pipe())
         inner = windows_shell_command(w[i:])
         if inner:
             if depth < MAX_DEPTH:
@@ -729,6 +883,9 @@ class Judge:
         b = self.repo_branch() if not git_dir else current_branch(resolve_path(git_dir, self.cwd) if self.cwd_known else git_dir)
         if hooks_override:
             self.record(_block(f"BLOCK: 'git -c {hooks_override}' redirects the git hooks. Do not bypass the hooks."))
+        if self.shared and not git_dir and sub in _SHARED_TREE and not (sub == "stash" and args[:1] in (["list"], ["show"])):
+            self.record(_block(f"BLOCK: other agents are working in this work tree right now; 'git {sub}' would change files or the index "
+                               "under them. Leave git to the main session: it commits each step when the wave is done."))
         if sub in ("switch", "checkout"):
             if not git_dir:
                 self.track_switch(sub, args)
@@ -788,7 +945,7 @@ def guard_commit(cfg: Config, b: str) -> Decision:
         return ALLOW
     if policy == "block":
         return _block(f"BLOCK: commit on protected branch '{b}' (git.protected_commit=block). Create a task branch: git switch -c <type>/<name>")
-    return Decision("ask", f"Commit on protected branch '{b}'. Approve only if the user asked for it; otherwise create a task branch first.")
+    return Decision("ask", f"Commit on protected branch '{b}'. Approve only if the user asked for it; otherwise create a task branch first.", f"commit:{b}")
 
 
 def _push_parse(args: list[str]) -> tuple[bool, list[str]]:
@@ -844,7 +1001,8 @@ def guard_push(cfg: Config, b: str, args: list[str]) -> Decision:
         return ALLOW
     if policy == "block":
         return _block(f"BLOCK: push to protected branch '{hit}' (git.protected_commit=block). Push a task branch and merge with --no-ff.")
-    return Decision("ask", f"Push to protected branch '{hit}'. Approve only if the user asked for it; prefer pushing a task branch.")
+    return Decision("ask", f"Push to protected branch '{hit}'. Approve only if the user asked for it; prefer pushing a task branch.",
+                    "" if " " in hit else f"push:{hit}")
 
 
 # ---------------------------------------------------------------- 1b rules: hooks, destructive git, force push, verify pipe
@@ -911,13 +1069,13 @@ def destructive_policy(cfg: Config) -> str:
     return v if v in ("allow", "block") else "ask"
 
 
-def _destructive(cfg: Config, what: str, why: str) -> Decision:
+def _destructive(cfg: Config, what: str, why: str, grant: str = "") -> Decision:
     policy = destructive_policy(cfg)
     if policy == "allow":
         return ALLOW
     if policy == "block":
         return _block(f"BLOCK: destructive command '{what}' ({why}) (guards.destructive=block).")
-    return Decision("ask", f"Destructive command '{what}': {why}. Approve only if the user asked for it.")
+    return Decision("ask", f"Destructive command '{what}': {why}. Approve only if the user asked for it.", grant)
 
 
 _GONE_RE = re.compile(r"^[*+ ]\s+(\S+)\s+\S+\s+\[[^\]]*: gone\]")
@@ -970,7 +1128,7 @@ def guard_destructive(cfg: Config, sub: str, args: list[str], cwd: Optional[str]
         why = "drops reflog entries"
     elif sub == "gc" and "--prune=now" in fl:
         why = "deletes unreachable objects at once"
-    return _destructive(cfg, f"git {sub}", why) if why else ALLOW
+    return _destructive(cfg, f"git {sub}", why, f"git:{sub}") if why else ALLOW
 
 
 def guard_force_push(cfg: Config, b: str, args: list[str]) -> Decision:
@@ -983,7 +1141,7 @@ def guard_force_push(cfg: Config, b: str, args: list[str]) -> Decision:
     hit = _push_hit(cfg, b, args)
     if hit:
         return _block(f"BLOCK: force push to protected branch '{hit}'. Push a task branch and merge with --no-ff.")
-    return _destructive(cfg, "git push --force", "rewrites the history of a remote branch")
+    return _destructive(cfg, "git push --force", "rewrites the history of a remote branch", "git:push-force")
 
 
 _VERIFY_NAMES = frozenset(("verify.py", "verify.sh", "vf"))
@@ -1008,9 +1166,23 @@ def is_verify_command(words: list[str]) -> bool:
     return False
 
 
+def keeps_verdict(rest: list[tuple[list[str], list[tuple[str, str]], str]]) -> bool:
+    """rest: the segments after `vf |`. True when the end of the pipeline still shows the VERDICT line (tail, tee, cat keep
+    the last line; head and grep may drop it) and nothing runs on the lost exit code (`vf | tail && git commit`)."""
+    for words, _, op in rest:
+        w = strip_prefix(words)
+        last = bool(w) and _base(w[0]) in ("select", "select-object") and "-last" in [x.lower() for x in w]  # PowerShell's tail
+        if not last and (not w or _base(w[0]) not in ("tail", "tee", "cat") or "-f" in w):
+            return False
+        if op not in ("|", "|&"):
+            return op not in ("&&", "||")
+    return False
+
+
 def guard_verify_pipe() -> Decision:
     return _block("BLOCK: piping verify into another command hides its exit code (a FAIL looks like success). "
-                  "Run it bare, or redirect to a file and read that: vf > log")
+                  "Run it bare (its output is short), or end the line with `| tail -N`, which keeps the VERDICT line; "
+                  "nothing may follow that with && or ||.")
 
 
 def finalize(d: Decision) -> Decision:
@@ -1018,6 +1190,41 @@ def finalize(d: Decision) -> Decision:
     if d.kind == "ask" and os.environ.get("AGENTKIT_HEADLESS") == "1":
         return Decision("block", "BLOCK (AGENTKIT_HEADLESS=1: no user to ask): " + d.message)
     return d
+
+
+# ---------------------------------------------------------------- variables
+_VAR = re.compile(r"\$(?:\{(\w+)\}|([A-Za-z_]\w*))")
+_ASSIGN = re.compile(r"([A-Za-z_]\w*)=(.*)", re.S)
+_MKTEMP = re.compile(r"\$\(mktemp(?: -d)?\)")  # with no template of its own it writes to the scratch directory
+_CYGPATH = re.compile(r"\$\(cygpath(?: -[a-z])? (['\"]?)([^'\"]+)\1\)")
+_PWD = re.compile(r"\$\(pwd\)")
+_KNOWN_ENV = frozenset(("TEMP", "TMP", "TMPDIR", "USERPROFILE", "CLAUDE_PROJECT_DIR"))  # the same in the hook and in the command's shell
+_MAX_COMBINATIONS = 64  # loops over more values than this stay unresolved
+_INTERPRETERS = frozenset(("py", "node", "perl", "ruby", "php", "deno", "bun"))
+_SHARED_TREE = frozenset(("stash", "switch", "checkout", "restore", "reset", "clean", "commit", "merge", "rebase", "pull", "cherry-pick", "revert", "am"))
+
+
+def strip_prefix(words: list[str]) -> list[str]:
+    """words from the program on: without env assignments, wrappers (sudo, time) and block openers (do, then)."""
+    i = 0
+    while i < len(words) and (_ENV_ASSIGN.match(words[i]) or words[i] in _SKIP_WORDS):
+        i += 1
+    return words[i:]
+
+
+def expand_vars(text: str, values: dict[str, str]) -> str:
+    return _VAR.sub(lambda m: values.get(m[1] or m[2], m[0]), text)
+
+
+def expand_words(words: list[str], values: dict[str, str]) -> list[str]:
+    """words with the variables replaced. A value with blanks may be split by the shell: its parts are added as words of their own."""
+    out = []
+    for w in words:
+        new = expand_vars(w, values)
+        out.append(new)
+        if new != w and any(re.search(r"\s", values.get(m[1] or m[2], "")) for m in _VAR.finditer(w)):
+            out += new.split()
+    return out
 
 
 _DESTRUCTIVE_PROGS = frozenset(("rm", "rmdir", "shred", "unlink", "mv", "truncate", "dd"))
@@ -1224,6 +1431,8 @@ _HOME_VAR = re.compile(r"^\$(\{HOME\}|HOME)(?=[/\\]|$)")
 _ABS_PATTERN = re.compile(r"^(/|[A-Za-z]:)")
 _GLOB_CHARS = "*?["
 FS_ALLOW_WRITE = ["/tmp/**", "~/.cache/**", "{tmp}/**"]  # {tmp} = the OS scratch directory
+# Claude Code's own files for this work (plan mode, its memory): it asks about them itself where that is needed
+FS_ALWAYS_WRITE = ["{claude}/plans/**", "{claude}/projects/*/memory/**"]  # {claude} = $CLAUDE_CONFIG_DIR or ~/.claude
 FS_DENY_READ = ["~/.ssh/**", "~/.aws/**", "~/.config/gh/**", "~/.gnupg/**", "**/.env", "**/.env.*", "**/*.pem", "**/id_rsa*"]
 FS_ALLOW_READ = ["**/.env.example", "**/.env.sample", "**/.env.template"]  # exceptions to FS_DENY_READ
 
@@ -1346,7 +1555,8 @@ def unrecoverable(path: str) -> list[str]:
 def resolve_pattern(pat: str, base: str) -> str:
     """A fs.* glob with {tmp}, ~ and $HOME expanded; a relative one is taken from base; the part before the
     first wildcard goes through realpath, so /tmp/** still matches where /tmp is a symlink (macOS)."""
-    pat = _expand(pat.replace("{tmp}", tempfile.gettempdir())).replace("\\", "/")
+    pat = pat.replace("{tmp}", tempfile.gettempdir()).replace("{claude}", os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
+    pat = _expand(pat).replace("\\", "/")
     if pat.startswith("*"):
         return pat
     if IS_NT and pat.startswith("/") and not pat.startswith("//") and base[1:2] == ":":
@@ -1378,7 +1588,11 @@ class FsRules:
         return any(glob_match(pat.lower() if IS_NT else pat, p) for pat in self.patterns(key, default))
 
     def allows_write(self, path: str) -> bool:
-        return self.matches("allow_write", FS_ALLOW_WRITE, path)
+        if self.matches("allow_write", FS_ALLOW_WRITE, path):
+            return True
+        p = path.lower() if IS_NT else path
+        pats = [resolve_pattern(x, self.repo.top) for x in FS_ALWAYS_WRITE]
+        return any(glob_match(x.lower() if IS_NT else x, p) for x in pats)
 
     def denies_read(self, path: str) -> bool:
         return self.matches("deny_read", FS_DENY_READ, path) and not self.matches("allow_read", FS_ALLOW_READ, path)
@@ -1390,6 +1604,9 @@ class FsRules:
 
 def write_decision(path: str, repo: RepoInfo, cfg: Config, rules: Optional[FsRules] = None) -> Decision:
     """A write or delete of path (absolute, from resolve_path): free in the repo and in fs.allow_write, else fs.outside_repo_write."""
+    if _cmp(path) == _cmp(f"{repo.top}/{APPROVALS}"):
+        return _block(f"BLOCK: {APPROVALS} records what the user approved; only their answer writes it. "
+                      "Ask with AskUserQuestion (header \"Approvals\").")
     if repo.in_repo(path):
         return ALLOW
     rules = rules or FsRules(cfg, repo)
@@ -1398,12 +1615,141 @@ def write_decision(path: str, repo: RepoInfo, cfg: Config, rules: Optional[FsRul
     if rules.outside_policy() == "block":
         return _block(f"BLOCK: write outside the repo: {path} (fs.outside_repo_write=block). "
                       "Work inside the repo, or ask the user to add the path to fs.allow_write.")
-    return Decision("ask", f"Write outside the repo: {path} (fs.outside_repo_write=ask). Approve only if the user asked for it.")
+    return Decision("ask", f"Write outside the repo: {path} (fs.outside_repo_write=ask). Approve only if the user asked for it.", f"write:{path}")
+
+
+# ---------------------------------------------------------------- approvals given in advance, the running wave, the log
+STATE = ".agentkit/state"
+APPROVALS = STATE + "/approvals.json"   # what the user approved: written by plan.py hook from their answer, never by the agent
+DEFERRED = STATE + "/deferred.jsonl"    # what a subagent was refused; wave.py finish lists it
+RUN_STATE = STATE + "/run.json"         # the wave that is running (wave.py)
+GUARD_LOG = ".agentkit/logs/guard.jsonl"
+APPROVAL_HOURS = 24
+WAVE_HOURS = 3                          # a wave nobody touched for this long counts as abandoned
+GRANT_RE = re.compile(r"(push|commit|write|delete|git):([^\s`]+)")
+
+
+def _load_json(path: str) -> Any:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _state_file(top: str, rel: str) -> str:
+    """top/rel with its directory made and kept out of git."""
+    path = os.path.join(top, rel)
+    d = os.path.dirname(path)
+    os.makedirs(d, exist_ok=True)
+    ignore = os.path.join(d, ".gitignore")
+    if not os.path.exists(ignore):
+        with open(ignore, "w", encoding="utf-8", newline="") as f:
+            f.write("*\n")
+    return path
+
+
+def _entries(top: str) -> list[dict]:
+    """The approvals that have not expired."""
+    data = _load_json(os.path.join(top, APPROVALS))
+    now = time.time()
+    return [e for e in data if isinstance(e, dict) and isinstance(e.get("grant"), str)
+            and now - float(e.get("at") or 0) < APPROVAL_HOURS * 3600] if isinstance(data, list) else []
+
+
+def add_grants(top: str, session: str, text: str) -> list[str]:
+    """Record the approvals named in text (`push:main, write:~/x/**`); returns them."""
+    found = list(dict.fromkeys(m[0].rstrip(",;.") for m in GRANT_RE.finditer(text)))
+    if found:
+        keep = [e for e in _entries(top) if e["grant"] not in found or e.get("session") != session]
+        keep += [{"grant": g, "session": session, "at": int(time.time())} for g in found]
+        with open(_state_file(top, APPROVALS), "w", encoding="utf-8", newline="") as f:
+            f.write(json.dumps(keep, indent=1, ensure_ascii=False) + "\n")
+    return found
+
+
+def load_grants(top: str, session: str) -> list[str]:
+    """The approvals of this session (all of them when the caller has no session: argument mode)."""
+    return [e["grant"] for e in _entries(top) if not session or not e.get("session") or e["session"] == session]
+
+
+def grant_covers(grants: list[str], wanted: str, top: str) -> bool:
+    kind, _, value = wanted.partition(":")
+    for g in grants:
+        k, _, pat = g.partition(":")
+        if k != kind:
+            continue
+        if kind in ("write", "delete"):
+            full = resolve_pattern(pat, top)
+            if glob_match(_cmp(full), _cmp(value)) or (not any(c in pat for c in _GLOB_CHARS) and same_or_under(value, full)):
+                return True
+        elif glob_match(pat, value):
+            return True
+    return False
+
+
+def running_steps(top: str) -> list[int]:
+    """The plan steps that subagents are working on right now ([] when no wave runs)."""
+    data = _load_json(os.path.join(top, RUN_STATE))
+    if not isinstance(data, dict) or time.time() - float(data.get("updated") or 0) > WAVE_HOURS * 3600:
+        return []
+    return [int(n) for n in data.get("running") or []]
+
+
+def _append(top: str, rel: str, entry: dict) -> None:
+    """One JSON line; only in a repository that has the kit, and never a reason to fail."""
+    if not os.path.isdir(os.path.join(top, ".agentkit")):
+        return
+    try:
+        path = _state_file(top, rel)
+        if os.path.exists(path) and os.path.getsize(path) > 1_000_000:
+            os.replace(path, path + ".1")
+        with open(path, "a", encoding="utf-8", newline="") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def settle(d: Decision, cfg: Config, top: str, data: Optional[dict]) -> Decision:
+    """The answer to give for d. data: the hook JSON, None in argument mode.
+
+    A question a subagent raises would stop the whole wave until somebody answers it. It is refused instead, and kept
+    for the end (guards.subagent_ask = "ask" brings the question back). Every ask and block goes to GUARD_LOG.
+    """
+    d = finalize(d)
+    agent = str((data or {}).get("agent_type") or (data or {}).get("agent_id") or "")
+    if d.kind == "ask" and (data or {}).get("agent_id") and cfg.cfg("guards.subagent_ask", "defer") != "ask":
+        _append(top, DEFERRED, {"at": int(time.time()), "agent": agent, "what": d.message, "grant": d.grant})
+        need = f" It needs the approval `{d.grant}`." if d.grant else ""
+        d = Decision("block", f"BLOCK (not approved in advance): {d.message}{need} Leave this action out, finish the rest of your step "
+                              "and name it in your report; the user decides at the end.", d.grant)
+    if data is not None and d.kind != "allow":
+        _append(top, GUARD_LOG, {"at": int(time.time()), "kind": d.kind, "agent": agent, "what": d.message.split("\n")[0][:300]})
+    return d
+
+
+def cmd_stats(args: list[str]) -> int:
+    """What the guards asked and blocked in this repository, most frequent first."""
+    top = RepoInfo(os.getcwd()).top
+    count: dict[tuple[str, str], int] = {}
+    for name in (GUARD_LOG + ".1", GUARD_LOG):
+        try:
+            with open(os.path.join(top, name), encoding="utf-8") as f:
+                for line in f:
+                    e = json.loads(line)
+                    key = (e["kind"], re.split(r": (?=[A-Za-z]:/|/|\$)", e["what"])[0][:110])
+                    count[key] = count.get(key, 0) + 1
+        except (OSError, ValueError, KeyError):
+            continue
+    rows = sorted(count.items(), key=lambda x: -x[1])
+    _out(sys.stdout, "".join(f"{n:>4} {k[0]:<5} {k[1]}\n" for k, n in rows) or "the guards asked and blocked nothing yet\n")
+    return 0
 
 
 # ---------------------------------------------------------------- command line
 USAGE = ("usage: guard.py bash [COMMAND...]\n  no COMMAND: read the Claude Code PreToolUse JSON from stdin\n"
-         "       guard.py edit [PATH]\n  no PATH: read the Claude Code PreToolUse JSON (file_path or notebook_path, cwd) from stdin\n")
+         "       guard.py edit [PATH]\n  no PATH: read the Claude Code PreToolUse JSON (file_path or notebook_path, cwd) from stdin\n"
+         "       guard.py stats\n")
 NOT_HOOK_JSON = "guard-git: stdin is not Claude Code hook JSON. Pass the command as arguments instead."
 NOT_HOOK_JSON_EDIT = "guard-fs: stdin is not Claude Code hook JSON. Pass the path as an argument instead."
 
@@ -1461,9 +1807,14 @@ def cmd_bash(args: list[str]) -> int:
         cwd = _jq_tostring((hook_payload(raw) or {}).get("cwd") or "") or None
     if not ps and not _RELEVANT.search(cmd):  # nothing to judge: skip the git calls
         return 0
-    judge = Judge(cfg, current_branch(cwd if cwd and os.path.isdir(cwd) else None) if "git" in cmd.lower() else "", cwd)
+    data = None if args else hook_payload(raw) or {}
+    where = cwd if cwd and os.path.isdir(cwd) else None
+    shared = bool(data and data.get("agent_id") and "git" in cmd and len(running_steps(RepoInfo(where or os.getcwd()).top)) > 1)
+    judge = Judge(cfg, current_branch(where) if "git" in cmd.lower() else "", cwd, str((data or {}).get("session_id") or ""), shared)
     judge.scan(cmd, 0, ps)
-    d = finalize(judge.decision())
+    d = judge.decision()
+    if d.kind != "allow":
+        d = settle(d, cfg, judge.repo().top, data)
     if d.kind == "block":
         _out(sys.stderr, d.message + "\n")
         return block_rc
@@ -1486,6 +1837,7 @@ def hook_payload(raw: bytes) -> Optional[dict]:
 def cmd_edit(args: list[str]) -> int:
     """Judge the file an Edit/Write/MultiEdit/NotebookEdit is about to change: given as an argument or as hook JSON on stdin."""
     block_rc = 1 if args else 2
+    data: Optional[dict] = None
     if args:
         path, cwd = args[0], os.getcwd()
     else:
@@ -1501,7 +1853,11 @@ def cmd_edit(args: list[str]) -> int:
         return 0
     repo = RepoInfo(cwd)
     cfg = load_config(root=repo.top)
-    d = finalize(write_decision(resolve_path(path, cwd), repo, cfg))
+    d = write_decision(resolve_path(path, cwd), repo, cfg)
+    if d.kind == "ask" and grant_covers(load_grants(repo.top, str((data or {}).get("session_id") or "")), d.grant, repo.top):
+        d = ALLOW
+    if d.kind != "allow":
+        d = settle(d, cfg, repo.top, data)
     if d.kind == "block":
         _out(sys.stderr, d.message + "\n")
         return block_rc
@@ -1513,6 +1869,7 @@ def cmd_edit(args: list[str]) -> int:
 SUBCOMMANDS = {
     "bash": cmd_bash,
     "edit": cmd_edit,
+    "stats": cmd_stats,
 }
 
 

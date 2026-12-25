@@ -614,12 +614,17 @@ class Rules1bTests(unittest.TestCase):
                                                       "prefer pushing a task branch."))
 
     def test_verify_pipe_table(self):
-        self.kinds(["vf | tail", "vf |& tee l", "python skills/verifying-changes/scripts/verify.py | tail -5", "bash scripts/verify.sh | head",
-                    "py -3 verify.py | cat", "time vf | tail", ".agentkit/scripts/verify.sh --hook | cat", "vf --step 2 2>&1 | tail",
-                    "python3 'C:\\x\\verify.py' | cat", 'bash -c "vf | tail"', "VF=1 vf | tail"], "block")
+        # a filter that can drop the VERDICT line, or a command that runs on the exit code of the filter
+        self.kinds(["vf | head", "vf |& grep FAIL", "python skills/verifying-changes/scripts/verify.py | tail -5 && git commit -m x",
+                    "bash scripts/verify.sh | head", "py -3 verify.py | wc -l", "time vf | tail || echo F", ".agentkit/scripts/verify.sh --hook | head",
+                    "vf --step 2 2>&1 | grep x | tail", "python3 'C:\\x\\verify.py' | sort", 'bash -c "vf | tail && git push"', "VF=1 vf | head",
+                    "vf | tail -f", "if vf | tail && true; then git commit; fi"], "block")
+        # the last line is the verdict: these keep it (CHANGELOG 0.7.0)
+        self.kinds(["vf | tail", "vf |& tee l", "vf 2>&1 | tail -5; git status", "vf | tee log | tail -3", "py -3 verify.py | cat",
+                    "set -o pipefail; vf | grep FAIL", "set -euo pipefail\nvf | tail -3 && git add x"], "allow")
         self.kinds(["vf > log", "vf 2>&1 > log", "vf || echo F", "vf; echo x | tail", "vf && echo ok", "echo x | vf",
                     "python -m pytest | tail", "vf >log; tail log", "vf", "git log | tail"], "allow")
-        d = judge("vf | tail")
+        d = judge("vf | head")
         self.assertIn("hides its exit code", d.message)
         self.assertTrue(d.message.startswith("BLOCK: piping verify"), d.message)
 
@@ -751,9 +756,10 @@ class PowerShellTests(unittest.TestCase):
         self.kinds(["git merge x", "git status; git merge x", "if ($?) { git merge x }", "$out = git merge x", "$out=git merge x",
                     "[string]$o = git merge x", "& git merge x", "& 'C:\\Program Files\\Git\\bin\\git.exe' merge x", "git push --force origin main",
                     "git switch feat; git switch main; git merge x", "try { git merge x } catch { }", "git `\n merge x",
-                    "git config core.hooksPath x", "git commit --no-verify -m x", "python .agentkit\\scripts\\verify.py | Select-Object -Last 3",
+                    "git config core.hooksPath x", "git commit --no-verify -m x", "python .agentkit\\scripts\\verify.py | Select-Object -First 3",
                     "python .agentkit/scripts/verify.py 2>&1 | Out-String"], "block", branch="main")
         self.kinds(["git commit -m x", "git reset --hard", "git push", "git switch feat; git reset --hard"], "ask", branch="main")
+        self.kinds(["python .agentkit/scripts/verify.py 2>&1 | Select -Last 3; git status"], "allow")
         self.kinds(["git merge --no-ff x", "git status", "git log --oneline | Select-Object -First 5", "git config core.hooksPath",
                     "python .agentkit/scripts/verify.py; $LASTEXITCODE", "git switch -c feat/x; git commit -m @'\nfix: git merge x\n\ngit reset --hard\n'@",
                     "Write-Output 'git merge x'", "# git merge x"], "allow", branch="main")
@@ -1344,6 +1350,33 @@ class BashFsTests(unittest.TestCase):
         self.kinds(["rm -rf $BUILD_DIR"], "block", data={"guards": {"destructive": "block"}})
         self.kinds(["rm -rf $BUILD_DIR"], "allow", data={"guards": {"destructive": "allow"}})
 
+    def test_variables_of_the_command_line_are_followed(self):
+        tmp = guard.tempfile.gettempdir().replace("\\", "/")
+        self.kinds([f'S="{tmp}/s" && echo x > "$S/vf.log"', f"S={tmp}/s; D=$S/sub; rm -rf ${{D}}/x", f"export S={tmp}; sed -i s/a/b/ $S/f",
+                    f'S={tmp}; for f in a.py b/c.py; do cat $f > "$S/$(basename $f)"; done', "D=$(mktemp -d); echo x > $D/a; rm -rf $D",
+                    'D="$(mktemp -d)" && rm -rf "$D/x"', "echo x > $TEMP/p.py" if os.name == "nt" else f"T={tmp}; echo x > $T/p.py",
+                    "for f in src/*.py tests/a.py; do sed -i s/a/b/ $f; done", "f=notes/x.md && sed -i s/a/b/ $f", "O=out; echo x > $O/$n.log",
+                    'S="$(pwd)/build"; rm -rf $S', f"S=$(cygpath '{tmp}/q'); echo x > $S/a"], "allow", data={})
+        # following a variable also finds what is really outside, whatever branch of the line set it
+        self.kinds(["S=/etc; rm -rf $S/x", "S=build; [ -d q ] && S=/etc/q; rm -rf $S", "for d in build /etc/x; do rm -rf $d; done",
+                    "D='build /etc/x'; rm -rf $D", "S=/etc; echo x > $S/$n", "do_it() { rm -rf /etc/x; }"], "ask", data={})
+        self.kinds(["read d; rm -rf $d", "S=$(cat f); rm -rf $S", "S=build; rm -rf $S/$x", "S=$1; rm -rf $S", "for i in $(ls); do rm -rf $i; done",
+                    "while read f; do rm $f; done < list"], "ask", data={})
+        self.assertIn("variable the guard cannot resolve: $d", self.judge("read d; rm -rf $d").message)
+        self.kinds(["K=~/.ssh; cat $K/id_rsa", "for f in a .env; do cat $f; done"], "block", data={})
+
+    def test_a_heredoc_body_is_text_unless_a_shell_reads_it(self):
+        body = "a -> b\nif x > /etc/y: rm -rf /etc/z\ngit push --force origin main\n"
+        self.kinds([f"cat > out.py <<'EOF'\n{body}EOF\n", f"python - <<EOF\n{body}EOF", f"cat <<-X > a\n{body}\tX\necho ok"], "allow")
+        self.kinds([f"bash <<EOF\n{body}EOF", f"cat <<EOF | sh\n{body}EOF"], "block")
+        self.kinds(["cat > a <<E\nx\nE\nrm -rf /etc/x", "cat <<E > /etc/x\ntext\nE", "echo $((1<<2))\nrm -rf /etc/x", "cat <<E\nrm -rf /etc/x"], "ask")
+        self.kinds(["python - <<E\nprint(open('.env').read())\nE"], "block", data={})
+        self.kinds(["cat > notes.md <<E\ncopy .env.example to .env\nE", "git commit -F - <<E\nfix: drop .env\nE"], "allow", data={})
+        self.assertEqual(guard.tokenize("cat <<E\nrm x\nE\nls"), ["cat", "<<", "E", S, "ls"])
+
+    def test_commands_inside_shell_blocks_are_judged(self):
+        self.kinds(["for x in a; do rm -rf /etc/x; done", "if true; then rm -rf /etc/x; fi", "while :; do rm -rf /etc/x; done", "{ rm -rf /etc/x; }"], "ask")
+
     def test_cd_tracking(self):
         self.kinds(["cd sub && rm -rf x", "cd sub && cd .. && rm -rf x", "cd /dev && echo x > /dev/null"], "allow")
         self.kinds(["cd .. && rm -rf x", "cd sub && cd ../.. && rm -rf x", "cd .. ; touch x", "cd ../outside && rm -rf /etc/x"], "ask")
@@ -1412,6 +1445,106 @@ class BashFsTests(unittest.TestCase):
         self.assertTrue(err.startswith(b"BLOCK: reads a protected file: "), err)
         rc, out, err = self.run_hook("ls -la")                                                           # nothing relevant: allowed at once
         self.assertEqual((rc, out, err), (0, b"", b""))
+
+
+class ApprovalTests(unittest.TestCase):
+    """Approvals given in advance, what a subagent gets instead of a question, the log, and git in a shared work tree."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = os.path.join(os.path.realpath(self.tmp.name), "repo")
+        os.makedirs(os.path.join(self.repo, ".agentkit"))
+        self.env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+        self.env.pop("AGENTKIT_HEADLESS", None)
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=self.repo, env=self.env, check=True, capture_output=True)
+        with open(os.path.join(self.repo, ".agentkit.json"), "w", encoding="utf-8") as f:
+            json.dump({"fs": {"allow_write": []}}, f)
+
+    def hook(self, sub, tool_input, **data):
+        payload = {"tool_input": tool_input, "cwd": self.repo, "session_id": "s1", **data}
+        p = subprocess.run([sys.executable, GUARD, sub], input=json.dumps(payload).encode(), capture_output=True, cwd=self.repo, env=self.env)
+        return "block" if p.returncode == 2 else "ask" if b'"ask"' in p.stdout else "allow", (p.stderr or p.stdout).decode("utf-8")
+
+    def bash(self, cmd, **data):
+        return self.hook("bash", {"command": cmd}, **data)
+
+    def state(self, name, data=None):
+        path = os.path.join(self.repo, ".agentkit", "state", name)
+        if data is None:
+            with open(path, encoding="utf-8") as f:
+                return [json.loads(x) for x in f]
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+
+    def test_an_approval_answers_only_what_it_names(self):
+        for cmd in ("git push origin main", "git commit -m x", "git reset --hard", "echo x > ../out/a.txt"):
+            self.assertEqual(self.bash(cmd)[0], "ask", cmd)
+        self.assertEqual(guard.add_grants(self.repo, "s1", "push:main, `git:reset`; write:../out/**."), ["push:main", "git:reset", "write:../out/**"])
+        for cmd, want in (("git push origin main", "allow"), ("git reset --hard", "allow"), ("echo x > ../out/a.txt", "allow"),
+                          ("git commit -m x", "ask"), ("echo x > ../other", "ask"), ("git clean -fd", "ask"),
+                          ("git push origin main && git commit -m x", "ask"),            # the first ask is covered, the second is not
+                          ("git push --force origin main", "block")):                    # never something an approval can cover
+            self.assertEqual(self.bash(cmd)[0], want, cmd)
+        self.assertEqual(self.bash("git push origin main", session_id="s2")[0], "ask")    # another session
+        target = os.path.join(self.tmp.name, "out", "b.txt")
+        self.assertEqual(self.hook("edit", {"file_path": target})[0], "allow")
+        self.assertEqual(self.hook("edit", {"file_path": target + "/../../x"})[0], "ask")
+
+    def test_an_approval_expires(self):
+        self.state("approvals.json", [{"grant": "push:main", "session": "s1", "at": guard.time.time() - 25 * 3600}])
+        self.assertEqual(self.bash("git push origin main")[0], "ask")
+
+    def test_the_agent_cannot_write_its_own_approval(self):
+        path = os.path.join(self.repo, ".agentkit", "state", "approvals.json")
+        self.assertEqual(self.hook("edit", {"file_path": path})[0], "block")
+        for cmd in ("echo '[]' > .agentkit/state/approvals.json", "cp x .agentkit/state/approvals.json", "tee .agentkit/state/approvals.json"):
+            self.assertEqual(self.bash(cmd)[0], "block", cmd)
+
+    def test_a_subagent_is_refused_instead_of_asked(self):
+        kind, text = self.bash("git push origin main", agent_id="a1", agent_type="ak-implementer")
+        self.assertEqual(kind, "block")
+        self.assertIn("`push:main`", text)
+        self.assertIn("name it in your report", text)
+        entry = self.state("deferred.jsonl")[0]
+        self.assertEqual((entry["agent"], entry["grant"]), ("ak-implementer", "push:main"))
+        guard.add_grants(self.repo, "s1", "push:main")
+        self.assertEqual(self.bash("git push origin main", agent_id="a1")[0], "allow")
+        with open(os.path.join(self.repo, ".agentkit.json"), "w", encoding="utf-8") as f:
+            json.dump({"guards": {"subagent_ask": "ask"}}, f)
+        self.assertEqual(self.bash("git reset --hard", agent_id="a1")[0], "ask")
+
+    def test_agents_that_share_the_tree_leave_git_alone(self):
+        run = {"branch": "feat/x", "running": [2, 3], "updated": guard.time.time()}
+        self.state("run.json", run)
+        for cmd in ("git stash", "git switch main", "git checkout .", "git commit -m x", "cd . && git reset"):
+            self.assertIn("other agents are working", self.bash(cmd, agent_id="a1")[1], cmd)
+        for cmd in ("git status", "git diff", "git stash list", "git log -3"):
+            self.assertEqual(self.bash(cmd, agent_id="a1")[0], "allow", cmd)
+        self.assertEqual(self.bash("git switch -c feat/y")[0], "allow")                                 # the main session
+        self.state("run.json", {**run, "running": [2]})
+        self.assertEqual(self.bash("git stash", agent_id="a1")[0], "allow")                             # alone in the tree
+        self.state("run.json", {**run, "updated": 1})
+        self.assertEqual(self.bash("git stash", agent_id="a1")[0], "allow")                             # an abandoned wave
+
+    def test_asks_and_blocks_are_logged_without_the_command(self):
+        self.bash("git status")
+        self.bash("SECRET=abc git push origin main")
+        self.bash("git commit --no-verify -m x")
+        path = os.path.join(self.repo, ".agentkit", "logs", "guard.jsonl")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertEqual([json.loads(x)["kind"] for x in text.splitlines()], ["ask", "block"])
+        self.assertNotIn("abc", text)
+        p = subprocess.run([sys.executable, GUARD, "stats"], capture_output=True, cwd=self.repo, env=self.env, text=True, encoding="utf-8")
+        self.assertIn("ask   Push to protected branch", p.stdout)
+
+    def test_plan_files_and_memory_of_claude_code_need_no_question(self):
+        home = guard.home_dir()
+        for rel, want in (("plans/a.md", "allow"), ("projects/x/memory/a.md", "allow"), ("settings.json", "ask"), ("projects/x/a.jsonl", "ask")):
+            self.env.pop("CLAUDE_CONFIG_DIR", None)
+            self.assertEqual(self.hook("edit", {"file_path": os.path.join(home, ".claude", rel)})[0], want, rel)
 
 
 class WrapperTests(unittest.TestCase):
