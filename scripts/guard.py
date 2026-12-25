@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import fnmatch
 import glob
+import itertools
 import json
 import os
 import re
@@ -53,16 +54,20 @@ def lex(s: str) -> list[Tok]:
                 q = ""
             elif q == '"' and c == "\\" and i + 1 < n:
                 i += 1
-                cur.append(s[i])
+                if s[i] != "\n":  # backslash and newline: the line goes on
+                    cur.append(s[i])
             else:
                 cur.append(c)
         elif c in "'\"":
             q, have = c, True
         elif c == "\\":
-            if i + 1 < n:
+            if s[i + 1:i + 3] == "\r\n":
+                i += 2
+            elif i + 1 < n:
                 i += 1
-                cur.append(s[i])
-                have = True
+                if s[i] != "\n":
+                    cur.append(s[i])
+                    have = True
         elif c in " \t":
             flush()
         elif c == "\n":
@@ -261,6 +266,7 @@ def seg_ops(s: str, ps: bool = False) -> list[tuple[list[str], list[tuple[str, s
     words: list[str] = []
     redirs: list[tuple[str, str]] = []
     pending = ""  # output redirect operator waiting for its target
+    here_string = False
 
     def close(op: str) -> None:
         nonlocal words, redirs, pending
@@ -280,8 +286,13 @@ def seg_ops(s: str, ps: bool = False) -> list[tuple[list[str], list[tuple[str, s
             pending = text
         elif kind == "heredoc":
             redirs.append(("<<", text))
+        elif kind == "redir_in":
+            here_string = text == "<<<"
         elif kind == "word":
-            if pending:
+            if here_string:  # `bash <<< "commands"`: read like the body of a heredoc
+                redirs.append(("<<", text))
+                here_string = False
+            elif pending:
                 redirs.append((pending, text))
                 pending = ""
             else:
@@ -492,6 +503,12 @@ MAX_DEPTH = 3  # how many levels of `bash -c` / `eval` are looked into
 _ENV_ASSIGN = re.compile(r"[A-Za-z_].*=", re.S)
 _SKIP_WORDS = frozenset(("env", "command", "exec", "nohup", "time", "sudo",
                          "do", "then", "else", "elif", "if", "while", "until", "!", "{"))  # and the words that open a shell block
+# programs that run the command after their own options -> (options with a value, words of their own before the command)
+_WRAPPERS: dict[str, tuple[str, int]] = {
+    "sudo": ("ugpCDhrtT", 0), "env": ("uCS", 0), "nohup": ("", 0), "time": ("fo", 0), "exec": ("a", 0), "command": ("", 0),
+    "timeout": ("sk", 1), "nice": ("n", 0), "ionice": ("cnp", 0), "stdbuf": ("ioe", 0), "setsid": ("", 0), "watch": ("n", 0),
+    "xargs": ("InPdLsaE", 0), "caffeinate": ("t", 0), "unbuffer": ("", 0), "winpty": ("", 0), "chronic": ("", 0),
+}
 _SHELLS = frozenset(("bash", "sh", "zsh", "dash"))
 _SHELL_C_FLAG = re.compile(r"-[A-Za-z].*c", re.S)  # -lc, -ec, ... (plain -c is tested separately)
 _GIT_SKIP2 = frozenset(("-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"))
@@ -526,6 +543,8 @@ class Judge:
         self.session, self.shared = session, shared
         self.vars: dict[str, list[Optional[str]]] = {}  # name -> every value it was given; None: one the guard cannot tell
         self.pipefail = False
+        self.errexit = False
+        self.unjudged = False
         self._grants: Optional[list[str]] = None
         self.cfg = cfg
         self.branch = branch
@@ -567,6 +586,10 @@ class Judge:
 
     def scan(self, cmd: str, depth: int, ps: bool = False) -> None:
         """Judge every command in cmd, in order; ps: cmd is PowerShell."""
+        if depth > MAX_DEPTH:
+            if _RELEVANT.search(cmd):
+                self.record(Decision("ask", f"Commands nested more than {MAX_DEPTH} levels deep (bash -c, eval): the guard does not look into them."))
+            return
         segs = seg_ops(cmd, ps)
         for k, (words, redirs, op) in enumerate(segs):
             if ps:
@@ -580,6 +603,18 @@ class Judge:
                 self.pipefail = True
             if op in ("|", "|&") and not (self.pipefail or keeps_verdict(segs[k + 1:])) and is_verify_command(strip_prefix(words)):
                 self.record(guard_verify_pipe())
+            self.follow_verdict(segs, k)
+            w = strip_prefix(words)
+            if op in ("|", "|&") and w[:1] in (["echo"], ["printf"]) and k + 1 < len(segs):
+                reader = strip_prefix(segs[k + 1][0])
+                if reader and _base(reader[0]) in _SHELLS and all(x.startswith("-") for x in reader[1:]):
+                    self.scan(" ".join(x for x in w[1:] if not x.startswith("-")), depth + 1)
+            if "xargs" in [_base(x) for x in words[:len(words) - len(w)]] and w and _base(w[0]) in _DESTRUCTIVE_PROGS:
+                source = strip_prefix(segs[k - 1][0]) if k and segs[k - 1][2] == "|" else []
+                if source and _base(source[0]) == "find":
+                    self.check_find(source[1:])
+                else:
+                    self.record(_destructive(self.cfg, f"xargs {_base(w[0])}", "its targets come from a pipeline, which the guard cannot resolve"))
             bodies = [t for o, t in redirs if o == "<<"]
             if bodies:
                 self.check_heredoc(depth, strip_prefix(words), bodies, strip_prefix(segs[k + 1][0]) if op == "|" and k + 1 < len(segs) else [])
@@ -591,6 +626,20 @@ class Judge:
                 continue
             for values in self.combinations([*words, *(t for _, t in redirs)]):
                 self.check_segment(depth, expand_words(words, values), op, [(o, expand_vars(t, values)) for o, t in redirs])
+
+    def follow_verdict(self, segs: list, k: int) -> None:
+        """`vf; git commit` commits whatever the verdict is. self.unjudged: a verify ran and nothing has looked at its exit code yet."""
+        words, _, op = segs[k]
+        if words[:1] == ["set"] and any(re.fullmatch(r"-[a-z]*e[a-z]*", x) for x in words[1:]):
+            self.errexit = True
+        w = strip_prefix(words)
+        if is_verify_command(w) and words[0] not in ("if", "elif", "while", "until", "!") and not {"--detect", "--help", "--edit"} & set(w):
+            end = k
+            while segs[end][2] in ("|", "|&") and end + 1 < len(segs):
+                end += 1
+            self.unjudged = segs[end][2] == "||" or (segs[end][2] in (";", "\n", "&") and not self.errexit)
+        elif self.unjudged and (w[:1] and w[0] in ("exit", "return", "[", "[[", "test") or any("$?" in x or "PIPESTATUS" in x for x in words)):
+            self.unjudged = False
 
     # ---- variables the command line sets itself
     def set_var(self, name: str, value: Optional[str]) -> None:
@@ -666,10 +715,22 @@ class Judge:
         progs = [_base(w) for w in [*words, *piped_to]]
         for body in bodies:
             if _base((words or [""])[0]) in _SHELLS or _base((piped_to or [""])[0]) in _SHELLS:
-                if depth < MAX_DEPTH:
-                    self.scan(body, depth + 1)
+                self.scan(body, depth + 1)
             elif any(p.startswith("python") or p in _INTERPRETERS for p in progs):
-                self.check_reads(re.findall(r"[^\s'\"`(),;=\[\]{}<>|]+", body))
+                self.check_code(body)
+
+    def check_code(self, code: str) -> None:
+        """Code for another interpreter: not parsed, only searched for protected files and the file of the approvals."""
+        self.check_reads(re.findall(r"[^\s'\"`(),;=\[\]{}<>|]+", code), code=True)
+        if APPROVALS in code.replace("\\", "/"):
+            self.record(write_decision(f"{self.repo().top}/{APPROVALS}", self.repo(), self.cfg, self.rules()))
+
+    def check_forged_hook(self, w: list[str]) -> None:
+        """`plan.py hook` records approvals from the JSON Claude Code sends it: run by hand, the JSON is the agent's own."""
+        ops = [_base(x) for x in w[1:] if not x.startswith("-")]
+        if ops[:1] == ["plan-hook.sh"] or ops[:2] == ["plan.py", "hook"]:
+            self.record(_block("BLOCK: only Claude Code runs the plan hook; it records what the user approved. "
+                               "Ask with AskUserQuestion (header \"Approvals\")."))
 
     def ps_expand(self, word: str) -> str:
         """word with $env:NAME, $HOME and $PWD replaced where the guard knows the value."""
@@ -707,10 +768,12 @@ class Judge:
                 k += 1
             elif a in ("-d", "--detach"):
                 detach = True
-            elif a.startswith("-"):
+            elif a.startswith("-") and a != "-":
                 pass
             elif not target:
                 target = a
+        if target == "-":
+            target = git(["rev-parse", "--abbrev-ref", "@{-1}"])[1].strip() or target
         if new:
             self.branch = new
         elif detach:
@@ -770,13 +833,49 @@ class Judge:
             more = f" (+{len(lost) - 3} more)" if len(lost) > 3 else ""
             self.record(_destructive(self.cfg, label, f"git cannot bring back {', '.join(lost[:3])}{more}", f"delete:{resolve_path(full, self.cwd)}"))
 
-    def check_reads(self, words: list[str]) -> None:
-        """Any word that resolves to a path matching fs.deny_read (and not fs.allow_read) is blocked."""
+    def check_find(self, args: list[str]) -> None:
+        """`find DIR ... -delete` (or -exec rm, | xargs rm): the directories count as deleted, narrowed by -name."""
+        k = next((k for k, a in enumerate(args) if a.startswith("-") or a in ("(", "!")), len(args))
+        names = [args[j + 1] for j, a in enumerate(args[:-1]) if a in ("-name", "-iname")]
+        for start in args[:k] or ["."]:
+            self.check_target(start if start.rstrip("/") not in (".", "") else f"{start.rstrip('/') or '/'}/x", "find", True)
+            if "-empty" in args or _has_variable(start) or not (self.cwd_known or _anchored(start)) or destructive_policy(self.cfg) == "allow":
+                continue
+            path = resolve_path(start, self.cwd)
+            if not os.path.isdir(path) or not self.repo().common or not self.repo().in_repo(path):
+                continue
+            lost = unrecoverable(path, whole=not names)
+            if names:  # an entry that is a directory may hold a match; git names it from the root of the repository, and it may be path itself
+                def matches(entry: str) -> bool:
+                    name = entry.rsplit(" (", 1)[0]
+                    folder = os.path.join(self.repo().top, name)
+                    return (name.endswith("/") and holds(path if _cmp(path).startswith(_cmp(folder.rstrip("/"))) else folder, names)
+                            or any(fnmatch.fnmatch(name.rstrip("/").rsplit("/", 1)[-1], n) for n in names))
+                lost = [x for x in lost if matches(x)]
+            if lost:
+                more = f" (+{len(lost) - 3} more)" if len(lost) > 3 else ""
+                self.record(_destructive(self.cfg, "find", f"git cannot bring back {', '.join(lost[:3])}{more}", f"delete:{path}"))
+
+    def spellings(self, word: str) -> list[str]:
+        """word, and what a shell makes of it: {a,b} written out, the files a wildcard matches, the path of git's rev:path."""
+        m = re.fullmatch(r"([^{}]*)\{([^{}]*,[^{}]*)\}([^{}]*)", word)
+        out = [m[1] + x + m[3] for x in m[2].split(",")] if m else [word]
+        if word.startswith("-") and "=" in word:
+            out.append(word.split("=", 1)[1])
+        rev = re.fullmatch(r"[\w@{}^~./-]{2,}:([^/:].*)", word)
+        if rev:
+            out.append(rev[1])
+        # a wildcard needs some letters of a name: the quotes are gone by now, and `grep ".*"` is no list of files
+        if any(c in word for c in _GLOB_CHARS) and re.search(r"[A-Za-z_]{2}", word) and not _has_variable(word) and (self.cwd_known or _anchored(word)):
+            out += itertools.islice(glob.iglob(os.path.join(self.cwd, _expand(word))), 200)
+        return out
+
+    def check_reads(self, words: list[str], code: bool = False) -> None:
+        """Any word that resolves to a path matching fs.deny_read (and not fs.allow_read) is blocked. code: words of another language."""
         for word in words:
             if word.startswith("-") and "=" not in word:
                 continue
-            cands = [word, word.split("=", 1)[1]] if word.startswith("-") else [word]
-            for c in cands:
+            for c in [word] if code else self.spellings(word):
                 if not c or not _pathlike(c) or _has_variable(c) or (not self.cwd_known and not _anchored(c)):
                     continue
                 path = resolve_path(c, self.cwd)
@@ -794,6 +893,8 @@ class Judge:
         if prog in ("pushd", "popd"):
             self.cwd_known = False
             return
+        if prog == "find" and ("-delete" in w or any(a in ("-exec", "-execdir", "-ok") and _base(x) in _DESTRUCTIVE_PROGS for a, x in zip(w, w[1:]))):
+            self.check_find(w[i + 1:])
         for t, destructive in write_targets(prog, w[i + 1:]):
             self.check_target(t, prog, destructive)
             if prog == "rm" and any(a == "--recursive" or re.fullmatch(r"-[A-Za-z]*[rR][A-Za-z]*", a) for a in w[i + 1:]):
@@ -834,9 +935,7 @@ class Judge:
                       ps: bool = False) -> None:
         """Judge one command; op is the operator that ends it (| |& && ; ...), "" for the last one; ps: it is PowerShell."""
         w = words
-        i = 0
-        while not ps and i < len(w) and (_ENV_ASSIGN.match(w[i]) or w[i] in _SKIP_WORDS):
-            i += 1
+        i = 0 if ps else program_at(w)
         if redirs:
             self.check_redirects(redirs, ps)
         if i >= len(w):
@@ -848,17 +947,24 @@ class Judge:
         prog = _base(w[i]) if ps else w[i].rsplit("/", 1)[-1]
         inner = windows_shell_command(w[i:])
         if inner:
-            if depth < MAX_DEPTH:
-                self.scan(inner, depth + 1, ps=True)
+            self.scan(inner, depth + 1, ps=True)
             return
         if prog in _SHELLS:
             for j in range(i + 1, len(w)):
-                if (w[j] == "-c" or _SHELL_C_FLAG.fullmatch(w[j])) and j + 1 < len(w) and depth < MAX_DEPTH:
+                if (w[j] == "-c" or _SHELL_C_FLAG.fullmatch(w[j])) and j + 1 < len(w):
                     self.scan(w[j + 1], depth + 1)
+            self.check_forged_hook(w[i:])
             return
+        if prog in _INTERPRETERS or prog.startswith("python"):
+            self.check_forged_hook(w[i:])
+            for j in range(i + 1, len(w) - 1):
+                if w[j] in ("-c", "-e", "-r", "--eval"):
+                    self.check_code(w[j + 1])
         if prog == "eval":
-            if depth < MAX_DEPTH:
-                self.scan(" ".join(w[i + 1:]), depth + 1)
+            self.scan(" ".join(w[i + 1:]), depth + 1)
+            return
+        if prog in ("gh", "gh.exe") and w[i + 1:i + 3] == ["pr", "merge"]:
+            self.record(Decision("ask", "'gh pr merge' merges a pull request on the server. Approve only if the user asked for it.", "merge:pr"))
             return
         if prog not in ("git", "git.exe"):
             return
@@ -892,7 +998,9 @@ class Judge:
         elif sub == "merge":
             if b and self.cfg.is_protected(b):
                 self.rule_merge(b, args)
-        elif sub == "commit":
+        if sub in ("commit", "push") and self.unjudged:
+            self.record(_block(f"BLOCK: this runs 'git {sub}' whatever the verdict of verify is. Join them with &&: vf && git {sub} …"))
+        if sub == "commit":
             if b and self.cfg.is_protected(b):
                 self.rule_commit(b)
         elif sub == "push":
@@ -900,6 +1008,7 @@ class Judge:
         # 1b rules run last: where an older rule already asks, its message is the one shown
         self.record(guard_hooks_bypass(sub, args))
         where = os.path.join(self.cwd, git_dir) if self.cwd and git_dir else (git_dir or self.cwd or None)
+        self.record(guard_moves(self.cfg, b, sub, args, where))
         self.record(guard_destructive(self.cfg, sub, args, where))
         if sub == "push":
             self.record(guard_force_push(self.cfg, b, args))
@@ -934,9 +1043,78 @@ def guard_merge(cfg: Config, b: str, args: list[str]) -> Decision:
             why = "--ff-only is not allowed"
     if not why:
         if "--no-ff" in args:
-            return ALLOW
+            return guard_onto(cfg, b, "git merge", "merge")
         why = "a plain 'git merge' can fast-forward"
     return _block(f"BLOCK: {why} on protected branch '{b}'. Use: git merge --no-ff <branch>\n{merge_hint(cfg, b)}")
+
+
+def guard_onto(cfg: Config, b: str, what: str, grant: str = "commit") -> Decision:
+    """`what` adds to protected branch b or moves it without being called `git commit`; follows git.protected_commit too."""
+    policy = protected_policy(cfg)
+    if policy == "allow":
+        return ALLOW
+    if policy == "block":
+        return _block(f"BLOCK: '{what}' changes protected branch '{b}' (git.protected_commit=block). Work on a task branch.")
+    return Decision("ask", f"'{what}' changes protected branch '{b}'. Approve only if the user asked for it.", f"{grant}:{b}")
+
+
+_IN_PROGRESS = frozenset(("--abort", "--continue", "--quit", "--skip"))
+
+
+def guard_moves(cfg: Config, b: str, sub: str, args: list[str], cwd: Optional[str] = None) -> Decision:
+    """The other ways to change a protected branch: on it (b) cherry-pick, revert, am, rebase, pull of another branch, reset to
+    another commit; from any branch moving or deleting its ref (branch -f, switch -C, update-ref, fetch src:dst, ...)."""
+    flags, operands, after = parse_opts(args)
+    fl = set(flags)
+    on = bool(b) and cfg.is_protected(b)
+
+    def there(name: str) -> bool:
+        """name is a protected branch that exists: `git branch -M main` in a new repository moves nothing."""
+        return cfg.is_protected(name) and git(["rev-parse", "--verify", "-q", f"refs/heads/{name}"], cwd)[0] == 0
+
+    if on and sub in ("cherry-pick", "revert", "am", "rebase") and not fl & _IN_PROGRESS:
+        if sub != "am" or not fl & {"--show-current-patch"}:
+            return guard_onto(cfg, b, f"git {sub}")
+    if on and sub == "pull" and len(operands) > 1 and any(s.lstrip("+").split(":")[0] not in (b, f"refs/heads/{b}") for s in operands[1:]):
+        return guard_onto(cfg, b, "git pull <other branch>", "merge")
+    if on and sub == "reset" and after is None and len(operands) == 1 and operands[0] not in ("HEAD", "@") and not fl & {"--hard", "--merge", "--keep"}:
+        if git(["rev-parse", "--verify", "-q", f"{operands[0]}^{{commit}}"], cwd)[0] == 0:
+            return guard_onto(cfg, b, "git reset <commit>")
+    moved = ""
+    if sub == "branch":
+        force = fl & {"-f", "--force", "-M", "-C"}
+        if fl & {"-d", "--delete", "-D"} and not fl & {"-r", "--remotes"}:
+            moved = next((n for n in operands if there(n)), "")
+        elif fl & {"-m", "--move", "-M"}:  # renaming takes the old name away and, forced, replaces the new one
+            operands = [a for a in args if not a.startswith("-")]  # the -m of `git branch` takes no value, unlike the one of commit
+            old, new = operands[0] if len(operands) > 1 else b, operands[-1] if operands else ""
+            if old != new:
+                moved = old if old and there(old) else new if force and there(new) else ""
+        elif force and operands:
+            target = operands[-1] if fl & {"-C", "-c", "--copy"} else operands[0]
+            moved = target if there(target) else ""
+    elif sub in ("switch", "checkout", "worktree"):
+        for k, a in enumerate(args[:-1]):
+            if a in ("-C", "-B", "--force-create") and there(args[k + 1]):
+                moved = args[k + 1]
+        for a in args:
+            m = re.match(r"(?:-[CB]|--force-create=)(.+)", a)
+            if m and there(m[1]):
+                moved = m[1]
+    elif sub == "update-ref":
+        name = operands[0] if operands else ""
+        if name.startswith("refs/heads/") and there(name[11:]):
+            moved = name[11:]
+        elif name == "HEAD" and on:
+            moved = b
+    elif sub == "fetch":
+        for spec in operands[1:]:
+            src, colon, dst = spec.lstrip("+").partition(":")
+            src, dst = (x[11:] if x.startswith("refs/heads/") else x for x in (src, dst))
+            # `git fetch origin main:main` only brings a local main up to date with its remote
+            if colon and there(dst) and (operands[0] == "." or src != dst or spec.startswith("+") or fl & {"-f", "--force"}):
+                moved = dst
+    return guard_onto(cfg, moved, f"git {sub}") if moved else ALLOW
 
 
 def guard_commit(cfg: Config, b: str) -> Decision:
@@ -1013,6 +1191,9 @@ _LONG_VALUE = frozenset(("--message", "--file", "--author", "--date", "--templat
 _CONFIG_READ = frozenset(("--get", "--get-all", "--get-regexp", "--list", "-l", "--get-urlmatch", "--unset", "--unset-all"))
 
 
+_ABBREVIATED = {"--no-verify": "--no-veri", "--hard": "--ha", "--mirror": "--mi", "--delete": "--de"}  # git accepts any unique prefix
+
+
 def parse_opts(args: list[str]) -> tuple[list[str], list[str], Optional[list[str]]]:
     """(flags, operands, words after "--" or None) of git arguments.
 
@@ -1030,7 +1211,7 @@ def parse_opts(args: list[str]) -> tuple[list[str], list[str], Optional[list[str
             after = list(args[k:])
             break
         if a.startswith("--"):
-            flags.append(a)
+            flags.append(next((full for full, short in _ABBREVIATED.items() if a.startswith(short) and full.startswith(a)), a))
             if "=" not in a and a in _LONG_VALUE and k < len(args):
                 k += 1
         elif a.startswith("-") and len(a) > 1:
@@ -1103,6 +1284,12 @@ def guard_destructive(cfg: Config, sub: str, args: list[str], cwd: Optional[str]
     flags, operands, after = parse_opts(args)
     fl = set(flags)
     why = ""
+
+    def modified(paths: list[str], at: Optional[str] = cwd) -> bool:
+        """Tracked files among paths ([] = all) have changes that are not committed."""
+        rc, out = git(["status", "--porcelain", "--untracked-files=no", "--", *paths], at)
+        return rc == 0 and bool(out.strip())
+
     if sub == "reset" and fl & {"--hard", "--merge", "--keep"}:
         why = "discards changes in the working tree"
     elif sub == "branch" and ("-D" in fl or (fl & {"-d", "--delete"} and fl & {"-f", "--force"})):
@@ -1116,6 +1303,16 @@ def guard_destructive(cfg: Config, sub: str, args: list[str], cwd: Optional[str]
         why = "drops stashed work"
     elif sub == "checkout" and (after or "." in operands):
         why = "overwrites files in the working tree"
+    elif sub == "checkout" and not fl & {"-b", "-B", "--orphan", "-t", "--track", "-d", "--detach"} and (
+            modified(operands[1:]) if len(operands) > 1 else
+            bool(operands) and not fl & {"-f", "--force"} and git(["rev-parse", "--verify", "-q", operands[0]], cwd)[0] != 0 and modified(operands)):
+        why = "overwrites files in the working tree"
+    elif sub in ("checkout", "switch") and fl & {"-f", "--force", "--discard-changes"} and modified([]):
+        why = "discards changes in the working tree"
+    elif sub == "rm" and fl & {"-f", "--force"} and "--cached" not in fl and operands and modified(operands):
+        why = "deletes files with changes that are not committed"
+    elif sub == "worktree" and operands[:1] == ["remove"] and fl & {"-f", "--force"} and len(operands) > 1 and modified([], os.path.join(cwd or ".", operands[1])):
+        why = "deletes a work tree with changes that are not committed"
     elif sub == "restore" and (not fl & {"--staged", "-S"} or fl & {"--worktree", "-W"}):
         why = "overwrites files in the working tree"
     elif sub == "push" and (fl & {"--delete", "-d"} or any(s.startswith(":") for s in _push_parse(args)[1])):
@@ -1201,15 +1398,34 @@ _PWD = re.compile(r"\$\(pwd\)")
 _KNOWN_ENV = frozenset(("TEMP", "TMP", "TMPDIR", "USERPROFILE", "CLAUDE_PROJECT_DIR"))  # the same in the hook and in the command's shell
 _MAX_COMBINATIONS = 64  # loops over more values than this stay unresolved
 _INTERPRETERS = frozenset(("py", "node", "perl", "ruby", "php", "deno", "bun"))
-_SHARED_TREE = frozenset(("stash", "switch", "checkout", "restore", "reset", "clean", "commit", "merge", "rebase", "pull", "cherry-pick", "revert", "am"))
+_SHARED_TREE = frozenset(("stash", "switch", "checkout", "restore", "reset", "clean", "merge", "rebase", "pull", "cherry-pick", "revert", "am"))
+
+
+def program_at(words: list[str]) -> int:
+    """Index of the program a segment really runs: after env assignments, block openers (do, then) and wrappers with
+    their options (`sudo -u x`, `timeout -k 5 10`, `xargs -n 1`). len(words) when it runs none (`command -v git`)."""
+    i = 0
+    while i < len(words):
+        name = _base(words[i])
+        if name in _WRAPPERS:
+            valued, own = _WRAPPERS[name]
+            i += 1
+            while i < len(words) and words[i].startswith("-") and len(words[i]) > 1:
+                opt = words[i]
+                if name == "command" and opt in ("-v", "-V"):
+                    return len(words)
+                i += 2 if len(opt) == 2 and opt[1] in valued else 1
+            i += own
+        elif _ENV_ASSIGN.match(words[i]) or words[i] in _SKIP_WORDS:
+            i += 1
+        else:
+            break
+    return min(i, len(words))
 
 
 def strip_prefix(words: list[str]) -> list[str]:
-    """words from the program on: without env assignments, wrappers (sudo, time) and block openers (do, then)."""
-    i = 0
-    while i < len(words) and (_ENV_ASSIGN.match(words[i]) or words[i] in _SKIP_WORDS):
-        i += 1
-    return words[i:]
+    """words from the program on, see program_at."""
+    return words[program_at(words):]
 
 
 def expand_vars(text: str, values: dict[str, str]) -> str:
@@ -1311,7 +1527,7 @@ def write_targets(prog: str, args: list[str]) -> list[tuple[str, bool]]:
     if prog == "mkdir":
         return [(t, False) for t in _operands(args, frozenset(("-m", "--mode")))]
     if prog in ("chmod", "chown", "chgrp"):
-        ops = _operands(args)
+        ops = _operands([a.replace("-", "=", 1) if prog == "chmod" and re.match(r"-[rwxXst]+(,|$)", a) else a for a in args])  # -x is a mode
         return [(t, False) for t in (ops if any(a.startswith("--reference") for a in args) else ops[1:])]
     if prog == "truncate":
         return [(t, True) for t in _operands(args, frozenset(("-s", "-r", "--size", "--reference")))]
@@ -1327,6 +1543,16 @@ def write_targets(prog: str, args: list[str]) -> list[tuple[str, bool]]:
         if d:
             return [(d, False)]
         return [(ops[-1], False)] if len(ops) >= 2 else []
+    if prog in ("curl", "wget"):
+        short, long = ("o", ("--output", "--output-dir")) if prog == "curl" else ("OP", ("--output-document", "--directory-prefix"))
+        out = [(b, False) for a, b in zip(args, args[1:]) if a in long or re.fullmatch(rf"-[A-Za-z]*[{short}]", a)]
+        return [x for x in out if x[0] != "-"] + [(a.split("=", 1)[1], False) for a in args if a.startswith(tuple(f"{x}=" for x in long))]
+    if prog == "rsync":
+        ops = _operands(args, frozenset(("-e", "--rsh", "--exclude", "--include", "--filter", "-f")))
+        return [(ops[-1], False)] if len(ops) >= 2 and not re.match(r"[^/]{2,}:", ops[-1]) else []
+    if prog in ("tar", "unzip"):
+        flag = ("-C", "--directory") if prog == "tar" else ("-d",)
+        return [(b, False) for a, b in zip(args, args[1:]) if a in flag] if prog == "unzip" or any(re.match(r"-?[a-z]*x", a) for a in args[:1]) else []
     if prog == "dd":
         return [(a[3:], True) for a in args if a.startswith("of=")]
     if prog == "sed" and _inplace(args, "efl"):
@@ -1432,6 +1658,7 @@ _ABS_PATTERN = re.compile(r"^(/|[A-Za-z]:)")
 _GLOB_CHARS = "*?["
 FS_ALLOW_WRITE = ["/tmp/**", "~/.cache/**", "{tmp}/**"]  # {tmp} = the OS scratch directory
 # Claude Code's own files for this work (plan mode, its memory): it asks about them itself where that is needed
+FS_ASK_WRITE = [".agentkit.json", ".agentkit/scripts/**", ".claude/settings.json", ".claude/settings.local.json"]  # the guards' own files
 FS_ALWAYS_WRITE = ["{claude}/plans/**", "{claude}/projects/*/memory/**"]  # {claude} = $CLAUDE_CONFIG_DIR or ~/.claude
 FS_DENY_READ = ["~/.ssh/**", "~/.aws/**", "~/.config/gh/**", "~/.gnupg/**", "**/.env", "**/.env.*", "**/*.pem", "**/id_rsa*"]
 FS_ALLOW_READ = ["**/.env.example", "**/.env.sample", "**/.env.template"]  # exceptions to FS_DENY_READ
@@ -1527,12 +1754,25 @@ _REGENERABLE = ("__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache", ".mypy_c
                 "node_modules", "dist", "build", "htmlcov", "*.egg-info", ".coverage", ".coverage.*", "coverage.xml")
 
 
-def unrecoverable(path: str) -> list[str]:
-    """What git could not restore if `path` (absolute, existing, in a repository) were deleted: ignored, untracked and modified files."""
+def holds(folder: str, names: list[str]) -> bool:
+    """A file or directory below folder has one of the names; True as well when there is too much to look through."""
+    seen = 0
+    for _, dirs, files in os.walk(folder):
+        if any(fnmatch.fnmatch(x, n) for x in dirs + files for n in names):
+            return True
+        seen += len(files) + 1
+        if seen > 20000:
+            return True
+    return False
+
+
+def unrecoverable(path: str, whole: bool = True) -> list[str]:
+    """What git could not restore if `path` (absolute, existing, in a repository) were deleted: ignored, untracked and modified files.
+    whole=False: files in it go, the directory itself (and a .git in it) stays."""
     def regenerable(p: str) -> bool:
         return any(fnmatch.fnmatchcase(part, pat) for part in p.strip("/").split("/") for pat in _REGENERABLE)
 
-    if os.path.lexists(os.path.join(path, ".git")):
+    if whole and os.path.lexists(os.path.join(path, ".git")):
         return [f"{os.path.basename(path)}/ (a git repository with its history)"]
     is_dir = os.path.isdir(path)
     cwd = path if is_dir else os.path.dirname(path)
@@ -1602,14 +1842,32 @@ class FsRules:
         return "block" if self.cfg.cfg("fs.outside_repo_write", "ask") == "block" else "ask"
 
 
+# what a clean-up or an ignore rule of one's own touches; everything else in the git directory is git's
+_GIT_HARMLESS = re.compile(r"info/exclude|(.*/)?[\w.-]+\.lock|(COMMIT_EDIT|MERGE_|SQUASH_)MSG")
+
+
+def _in_git_dir(path: str, repo: RepoInfo) -> Optional[str]:
+    """path relative to the git directory of repo ("" for the directory itself), None when it lies elsewhere."""
+    for d in (repo.common, f"{repo.top}/.git"):
+        if d and same_or_under(path, d):
+            return path[len(d):].strip("/")
+    return None
+
+
 def write_decision(path: str, repo: RepoInfo, cfg: Config, rules: Optional[FsRules] = None) -> Decision:
     """A write or delete of path (absolute, from resolve_path): free in the repo and in fs.allow_write, else fs.outside_repo_write."""
     if _cmp(path) == _cmp(f"{repo.top}/{APPROVALS}"):
         return _block(f"BLOCK: {APPROVALS} records what the user approved; only their answer writes it. "
                       "Ask with AskUserQuestion (header \"Approvals\").")
-    if repo.in_repo(path):
-        return ALLOW
     rules = rules or FsRules(cfg, repo)
+    if repo.in_repo(path):
+        inside = _in_git_dir(path, repo)
+        if inside is not None and not _GIT_HARMLESS.fullmatch(inside):
+            what = "the git hooks, which check every commit" if inside.startswith("hooks") else "git's own data, which holds the history"
+            return Decision("ask", f"Change in {path}: {what}. Approve only if the user asked for it.", f"write:{path}")
+        if rules.matches("ask_write", FS_ASK_WRITE, path):
+            return Decision("ask", f"Change of {path}: it sets what the guards and hooks do (fs.ask_write). Approve only if the user asked for it.", f"write:{path}")
+        return ALLOW
     if rules.allows_write(path):
         return ALLOW
     if rules.outside_policy() == "block":
@@ -1626,7 +1884,7 @@ RUN_STATE = STATE + "/run.json"         # the wave that is running (wave.py)
 GUARD_LOG = ".agentkit/logs/guard.jsonl"
 APPROVAL_HOURS = 24
 WAVE_HOURS = 3                          # a wave nobody touched for this long counts as abandoned
-GRANT_RE = re.compile(r"(push|commit|write|delete|git):([^\s`]+)")
+GRANT_RE = re.compile(r"(push|commit|merge|write|delete|git):([^\s`]+)")
 
 
 def _load_json(path: str) -> Any:
@@ -1785,7 +2043,7 @@ def ask_json(reason: str) -> str:
 
 
 # a command without any of these has nothing for the rules to judge: git, verify, a redirect, a path-like word, a writing program
-_RELEVANT = re.compile(r"git|verify|\bvf\b|>|[/\\~.]|\b(rm|rmdir|mv|cp|ln|touch|mkdir|chmod|chown|chgrp|truncate|tee|dd|install|sed|perl|cd|shred|unlink)\b")
+_RELEVANT = re.compile(r"git|verify|\bvf\b|>|[/\\~.]|\b(gh|find|xargs|rm|rmdir|mv|cp|ln|touch|mkdir|chmod|chown|chgrp|truncate|tee|dd|install|sed|perl|cd|shred|unlink)\b")
 
 
 def cmd_bash(args: list[str]) -> int:

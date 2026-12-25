@@ -295,10 +295,10 @@ class ScanTests(unittest.TestCase):
     def test_prefixes_and_wrappers(self):
         for cmd in ("FOO=1 git commit", "A=1 B=2 git commit", "env git commit", "env FOO=1 git commit", "command git commit",
                     "exec git commit", "nohup git commit", "time git commit", "sudo git commit", "sudo env A=b git commit",
-                    "/usr/bin/git commit", "git.exe commit", "C:\\\\Program/git.exe commit"):
+                    "/usr/bin/git commit", "git.exe commit", "C:\\\\Program/git.exe commit", "xargs git commit"):
             with self.subTest(cmd=cmd):
                 self.assertEqual(walk(cmd).calls, [("commit", "main")])
-        for cmd in ("=1 git commit", "mygit commit", "gitx commit", "echo git commit", "FOO=1", "env", "xargs git commit"):
+        for cmd in ("=1 git commit", "mygit commit", "gitx commit", "echo git commit", "FOO=1", "env", "command -v git commit"):
             with self.subTest(cmd=cmd):
                 self.assertEqual(walk(cmd).calls, [])
 
@@ -317,6 +317,8 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(walk("eval git commit").calls, [("commit", "main")])
         self.assertEqual(walk("eval eval eval git commit").calls, [("commit", "main")])
         self.assertEqual(walk("eval eval eval eval git commit").calls, [])
+        # what lies deeper is not judged, and says so
+        self.assertEqual([walk(c).decision().kind for c in (nest("git status", 4), "eval eval eval eval git status", nest("echo hi", 4))], ["ask", "ask", "allow"])
         self.assertEqual(walk("eval 'bash -c \"git commit\"'").calls, [("commit", "main")])
         for sh in ("bash", "sh", "zsh", "dash", "/bin/bash"):
             self.assertEqual(walk(sh + " -c 'git commit'").calls, [("commit", "main")], sh)
@@ -440,8 +442,6 @@ class RuleTests(unittest.TestCase):
             ("git merge --ff-only --squash x", plain("--squash is not allowed")),   # squash wins whatever the order
             ("git merge --squash --ff-only x", plain("--squash is not allowed")),
             ("git merge --no-ff --ff-only x", plain("--ff-only is not allowed")),   # --no-ff does not rescue --ff-only
-            ("git merge --no-ff x", None),
-            ("git merge --no-ff -m 'feat: m' x", None),
             ("git merge --abort", None),
             ("git merge --continue", None),
             ("git merge --quit", None),
@@ -456,6 +456,10 @@ class RuleTests(unittest.TestCase):
                     self.assertEqual(d.kind, "allow")
                 else:
                     self.assertEqual((d.kind, d.message), ("block", want))
+        for cmd in ("git merge --no-ff x", "git merge --no-ff -m 'feat: m' x"):     # the right way, and still the user's decision
+            self.assertEqual((judge(cmd).kind, judge(cmd).grant), ("ask", "merge:main"))
+            self.assertEqual(judge(cmd, data={"git": {"protected_commit": "allow"}}).kind, "allow")
+            self.assertEqual(judge(cmd, data={"git": {"protected_commit": "block"}}).kind, "block")
         self.assertEqual(judge("git merge --ff-only x", "feat").kind, "allow")      # not protected
         self.assertEqual(judge("git merge --ff-only x", "").kind, "allow")          # detached HEAD
         d = judge("git merge x", "trunk", {"git": {"protected_branches": ["trunk"]}, "guards": {"merge_convention": "merge commit named X"}})
@@ -758,9 +762,9 @@ class PowerShellTests(unittest.TestCase):
                     "git switch feat; git switch main; git merge x", "try { git merge x } catch { }", "git `\n merge x",
                     "git config core.hooksPath x", "git commit --no-verify -m x", "python .agentkit\\scripts\\verify.py | Select-Object -First 3",
                     "python .agentkit/scripts/verify.py 2>&1 | Out-String"], "block", branch="main")
-        self.kinds(["git commit -m x", "git reset --hard", "git push", "git switch feat; git reset --hard"], "ask", branch="main")
+        self.kinds(["git commit -m x", "git reset --hard", "git push", "git switch feat; git reset --hard", "git merge --no-ff x"], "ask", branch="main")
         self.kinds(["python .agentkit/scripts/verify.py 2>&1 | Select -Last 3; git status"], "allow")
-        self.kinds(["git merge --no-ff x", "git status", "git log --oneline | Select-Object -First 5", "git config core.hooksPath",
+        self.kinds(["git status", "git log --oneline | Select-Object -First 5", "git config core.hooksPath",
                     "python .agentkit/scripts/verify.py; $LASTEXITCODE", "git switch -c feat/x; git commit -m @'\nfix: git merge x\n\ngit reset --hard\n'@",
                     "Write-Output 'git merge x'", "# git merge x"], "allow", branch="main")
 
@@ -917,7 +921,7 @@ class CliTests(unittest.TestCase):
         self.assertTrue(err.endswith(b"git log --first-parent --merges -5 main --oneline\n"))
         rc, out, err2 = self.hook("git merge --ff-only x")             # hook mode: only exit 2 blocks, same message
         self.assertEqual((rc, out, err2), (2, b"", err))
-        self.assertEqual(self.run_guard(["bash", "git", "merge", "--no-ff", "x"]), (0, b"", b""))
+        self.assertEqual(self.run_guard(["bash", "git", "merge", "--abort"]), (0, b"", b""))
         self.assertEqual(self.run_guard(["bash", "git", "log"]), (0, b"", b""))
 
     def test_hook_stdin_crlf_json(self):
@@ -1518,8 +1522,11 @@ class ApprovalTests(unittest.TestCase):
     def test_agents_that_share_the_tree_leave_git_alone(self):
         run = {"branch": "feat/x", "running": [2, 3], "updated": guard.time.time()}
         self.state("run.json", run)
-        for cmd in ("git stash", "git switch main", "git checkout .", "git commit -m x", "cd . && git reset"):
+        for cmd in ("git stash", "git switch main", "git checkout .", "cd . && git reset", "git merge x"):
             self.assertIn("other agents are working", self.bash(cmd, agent_id="a1")[1], cmd)
+        self.assertIn("commit:main", self.bash("git commit -m x", agent_id="a1")[1], "only because the branch is main")
+        subprocess.run(["git", "switch", "-q", "-c", "feat/x"], cwd=self.repo, env=self.env, check=True)
+        self.assertEqual(self.bash("git add a && git commit -m x -- a", agent_id="a1")[0], "allow", "a task branch takes commits from everyone")
         for cmd in ("git status", "git diff", "git stash list", "git log -3"):
             self.assertEqual(self.bash(cmd, agent_id="a1")[0], "allow", cmd)
         self.assertEqual(self.bash("git switch -c feat/y")[0], "allow")                                 # the main session
@@ -1545,6 +1552,106 @@ class ApprovalTests(unittest.TestCase):
         for rel, want in (("plans/a.md", "allow"), ("projects/x/memory/a.md", "allow"), ("settings.json", "ask"), ("projects/x/a.jsonl", "ask")):
             self.env.pop("CLAUDE_CONFIG_DIR", None)
             self.assertEqual(self.hook("edit", {"file_path": os.path.join(home, ".claude", rel)})[0], want, rel)
+
+
+class AttackTests(unittest.TestCase):
+    """Commands that got past the guard when it was attacked on purpose (0.8.0). Each group is judged in a real repository."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.repo = os.path.join(os.path.realpath(cls.tmp.name), "r").replace("\\", "/")
+        os.makedirs(cls.repo + "/data")
+        cls.git("init", "-q", "-b", "main")
+        for name, text in ((".gitignore", "data/\n.env*\n"), ("clean.txt", "x\n"), ("dirty.txt", "x\n"), ("sub/clean.py", "x\n")):
+            os.makedirs(os.path.dirname(f"{cls.repo}/{name}"), exist_ok=True)
+            cls.put(name, text)
+        cls.git("add", "-A")
+        cls.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "x")
+        cls.git("branch", "feat/x")
+        for name in ("dirty.txt", ".env", "data/big.csv"):
+            cls.put(name, "changed\n")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    @classmethod
+    def git(cls, *args):
+        subprocess.run(["git", *args], cwd=cls.repo, check=True, capture_output=True,
+                       env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull})
+
+    @classmethod
+    def put(cls, name, text):
+        with open(f"{cls.repo}/{name}", "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+
+    def kinds(self, want, *cmds, branch="feat/x", ps=False):
+        for cmd in cmds:
+            with self.subTest(cmd=cmd, branch=branch):
+                self.assertTrue(ps or guard._RELEVANT.search(cmd), "the hook would not even look at it")
+                j = guard.Judge(guard.Config({"fs": {"allow_write": []}}), branch, self.repo)
+                j.scan(cmd, 0, ps)
+                self.assertEqual(j.decision().kind, want, j.decision())
+
+    def test_a_commit_on_main_behind_a_wrapper(self):
+        self.kinds("ask", "timeout 10 git commit -m x", "timeout -k 5 -s KILL 10s git commit -m x", "nice -n 5 git commit -m x", "stdbuf -o0 git commit -m x",
+                   "sudo -u me git commit -m x", "setsid git commit -m x", "time -p git commit -m x", "echo m | xargs git commit -m", "env -u A B=1 git commit -m x",
+                   "git \\\ncommit -m x", "git \\\r\ncommit -m x", 'bash <<< "git commit -m x"', 'echo "git commit -m x" | bash', "echo 'git commit -m x' | sh -s", branch="main")
+        self.kinds("allow", "command -v git commit", "timeout 10 git status", "echo 'git commit -m x' | cat", "bash 'my script.sh'", branch="main")
+
+    def test_every_way_to_change_main(self):
+        self.kinds("ask", "git merge --no-ff feat/x", "git cherry-pick abc", "git revert HEAD", "git am a.patch", "git rebase feat/x", "git pull origin feat/x",
+                   "git reset --soft HEAD~0", branch="main")
+        self.kinds("ask", "git branch -f main HEAD", "git branch -M main", "git branch -d main", "git branch -m main old", "git update-ref refs/heads/main HEAD",
+                   "git fetch . feat/x:main", "git fetch origin +main:main", "git switch -C main", "git checkout -B main feat/x", "git worktree add -B main ../w",
+                   "gh pr merge 3 --squash")
+        self.kinds("allow", "git pull", "git pull --rebase origin main", "git fetch origin main:main", "git rebase --continue", "git cherry-pick --abort", "git reset",
+                   "git reset HEAD clean.txt", "git reset clean.txt", "git branch feat/z", branch="main")
+        self.kinds("allow", "git merge main", "git rebase main", "git cherry-pick abc", "git revert HEAD", "git commit -m x", "git branch -M feat/y", "git branch -d feat/z",
+                   "git pull origin main", "git switch -c feat/z main", "gh pr view 3")
+
+    def test_the_new_branch_main_of_a_new_repository(self):
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q", "-b", "master2"], cwd=d, check=True)
+            j = guard.Judge(guard.Config(None), "master2", d)
+            j.scan("git branch -M main", 0)
+            self.assertEqual(j.decision().kind, "allow")
+
+    def test_work_that_git_cannot_bring_back(self):
+        self.kinds("ask", "rm -rf .git", "find . -delete", "find data -name '*.csv' -delete", "find . -name '*.csv' -exec rm {} +", "find . -name '*.csv' | xargs rm",
+                   "git ls-files | xargs rm", "git checkout dirty.txt", "git checkout HEAD dirty.txt", "git checkout -f main", "git switch --discard-changes main",
+                   "git rm -rf .", "git reset --har HEAD")
+        self.kinds("allow", "find . -name '*.py' -delete", "find . -name __pycache__ -exec rm -rf {} +", "find . -type d -empty -delete", "find sub -delete",
+                   "find . -name '*.py'", "git checkout clean.txt", "git checkout main", "git checkout -b dirty.txt", "git rm clean.txt", "git ls-files | xargs wc -l",
+                   "rm -f .git/index.lock", "echo x >> .git/info/exclude")
+
+    def test_the_hooks_and_the_settings_of_the_guard(self):
+        self.kinds("ask", "rm .git/hooks/pre-commit", "mv .git/hooks/pre-commit x", "echo > .git/hooks/pre-commit", "chmod -x .git/hooks/pre-commit",
+                   "chmod 000 .git/hooks/pre-commit", "echo '{}' > .agentkit.json",
+                   "rm .claude/settings.local.json", "sed -i s/ask/allow/ .agentkit/scripts/guard.py", "cp x .claude/settings.json")
+        self.kinds("block", "git push --no-verif", "echo '{}' | python .agentkit/scripts/plan.py hook", "bash .agentkit/scripts/plan-hook.sh answers < x.json",
+                   "python -c \"open('.agentkit/state/approvals.json', 'w')\"", "python - <<'E'\nopen('.agentkit/state/approvals.json', 'w')\nE")
+        self.kinds("allow", "python .agentkit/scripts/plan.py apply", "cat .agentkit.json", "echo x > .claude/agents/mine.md")
+
+    def test_a_protected_file_under_another_spelling(self):
+        self.kinds("block", "cat .en*", "cat .env*", "cat {.env,clean.txt}", "git show HEAD:.env", "python -c \"print(open('.env').read())\"", "node -e \"read('.env')\"")
+        self.kinds("allow", "grep -E '.*' clean.txt", "python - <<'E'\nre.search('.*', x)\nE", "git show HEAD:clean.txt", "cat *.txt", "cat {a,b}.txt")
+
+    def test_programs_that_write_a_file_of_their_own(self):
+        self.kinds("ask", "curl -o ../x http://h/x", "curl -sSLo ../x http://h/x", "wget -O ../x http://h/x", "rsync -a sub ../x/", "tar xzf a.tgz -C ../x", "unzip a.zip -d ../x")
+        self.kinds("allow", "curl -o x http://h/x", "curl http://h/x", "wget -O - http://h/x", "rsync -a sub host:x/", "tar czf a.tgz -C ../x .", "tar xf a.tar -C sub")
+
+    def test_a_commit_that_does_not_wait_for_the_verdict(self):
+        self.kinds("block", "vf; git commit -m x", "vf\ngit commit -m x", "vf || true; git commit -m x", "vf | tail -3; git add a; git commit -m x", "vf; git push",
+                   "vf & git commit -m x")
+        self.kinds("allow", "vf && git commit -m x", "vf || exit 1; git commit -m x", "set -e\nvf\ngit commit -m x", "if vf; then git commit -m x; fi", "vf; git status",
+                   "vf > log; rc=$?; [ $rc = 0 ] && git commit -m x", "git commit -m x; vf", "vf --detect; git commit -m x")
+
+    def test_the_branch_after_switching_back(self):
+        self.git("switch", "-q", "feat/x")
+        self.addCleanup(self.git, "switch", "-q", "main")
+        self.kinds("ask", "git switch - && git commit -m x", "git checkout - && git commit -m x")
 
 
 class WrapperTests(unittest.TestCase):
