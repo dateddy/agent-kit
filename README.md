@@ -76,7 +76,7 @@ git commit -m "chore: add agent-kit"
 
 | Flag | Effect |
 |---|---|
-| *(none)* | Scripts, the three skills, the subagents of `/auto`, `AGENTS.md`, `CLAUDE.md`, `.agentkit.json`, `notes/` |
+| *(none)* | Scripts, the four skills, the subagents of `/auto`, `AGENTS.md`, `CLAUDE.md`, `.agentkit.json`, `notes/` |
 | `--guards` | Also the guards: Claude Code hooks that check commands, file writes, plans and finished work, and a `pre-push` git hook. Sets two token limits in the same settings file, if you have not set them |
 | `--git-hooks` | Also `pre-commit` (secrets, large files) and `commit-msg` (Conventional Commits). They work with every agent and with none |
 | `--team` | Write the Claude Code settings to `.claude/settings.json`, which you commit, instead of your own `.claude/settings.local.json` |
@@ -154,7 +154,7 @@ Settings are in `.agentkit.json`. Every key is optional, and the defaults suit a
 
 | Key | Default | Meaning |
 |---|---|---|
-| `git.protected_branches` | `main`, `master`, `develop`, `release/*` | Merges need `--no-ff`; the agent asks before it commits or pushes there |
+| `git.protected_branches` | `main`, `master`, `develop`, `release/*` | Merges need `--no-ff`; the agent asks before it merges, commits or pushes there. On every other branch it commits freely |
 | `git.scopes`, `git.strict_scopes` | `[]`, `false` | Allowed scopes of commit messages |
 | `verify.fail_under` | `90` | Minimum test coverage (%) of the changed lines |
 | `guards.destructive` | `ask` | `ask`, `block` or `allow` for commands that lose work |
@@ -175,7 +175,7 @@ All keys: [reference](docs/reference.md#configuration).
 1. A planner (Opus) reads the repo and writes a plan with steps that need no further questions.
 2. You are asked **once**, at the start: decisions only you can make, and permissions the task needs (such as a push to `main`). If there is nothing to ask, it goes on.
 3. Subagents do the steps. Independent steps run at the same time, dependent ones in order. After each wave the scripts run the checks and make one commit per step.
-4. A reviewer compares the whole branch with the plan; real defects are fixed.
+4. A reviewer tries to break the finished branch. Each hole it can show becomes a test that fails first, then a fix.
 5. You get a short report: what works, the `VERDICT`, what was put off for you to decide. Nothing is merged or pushed unless you allowed it.
 
 The main session only coordinates, so `/model sonnet` is enough for it. Start a large task in a fresh session (`/clear`): the shorter the main chat, the cheaper every turn. After an interruption type `continue`.
@@ -187,6 +187,7 @@ The main session only coordinates, so `/model sonnet` is enough for it. Start a 
 3. The agent creates a branch and works step by step: tests, code, `vf`, commit.
 4. It is done when it quotes `VERDICT: PASS (exit 0)`. Review the diff and merge with `git merge --no-ff`.
 
+- `/attack` makes the agent look for the holes in what it built, or in a part you name: `/attack src/auth`. What breaks becomes a test and a fix.
 - Start a message with `?` for a question: the agent reads and answers, and changes nothing.
 - In a new chat type `continue`: the agent picks the task up from its notes.
 - `python .agentkit/scripts/guard.py stats` lists what the guards asked and blocked so far. A question that keeps coming back can be answered in `.agentkit.json`, for example with `fs.allow_write`.
@@ -221,7 +222,7 @@ Use the flags of the first installation, then commit. Your notes, settings and o
 python ../agent-kit/tools/install.py . --uninstall-git-hooks
 ```
 
-Then delete the `hooks` entries that call `.agentkit/scripts/` from `.claude/settings.local.json` (`settings.json` with `--team`), and after that the folder `.agentkit/`, `.claude/agents/ak-*.md`, `.claude/skills/auto`, `.claude/skills/keeping-notes`, `.claude/skills/debugging-systematically` and `.agentkit.json`. In this order: a hook whose script is gone fails on every command. `AGENTS.md`, `CLAUDE.md`, `FAILURES.md` and `notes/` are yours to keep or delete.
+Then delete the `hooks` entries that call `.agentkit/scripts/` from `.claude/settings.local.json` (`settings.json` with `--team`), and after that the folder `.agentkit/`, `.claude/agents/ak-*.md`, `.claude/skills/attack`, `.claude/skills/auto`, `.claude/skills/keeping-notes`, `.claude/skills/debugging-systematically` and `.agentkit.json`. In this order: a hook whose script is gone fails on every command. `AGENTS.md`, `CLAUDE.md`, `FAILURES.md` and `notes/` are yours to keep or delete.
 
 ## 8. Troubleshooting
 

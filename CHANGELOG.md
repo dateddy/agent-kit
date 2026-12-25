@@ -3,6 +3,35 @@
 Notable changes to agent-kit, newest first. Versions follow semver 0.x (`VERSION`); the section before 0.3 predates versioning.
 Links point at the section that documents the feature ([README.md](README.md) or [docs/reference.md](docs/reference.md)).
 
+## 0.8.0
+
+The kit was attacked on purpose, by its own new procedure: suspected holes were reproduced, kept as tests, and closed. Commits on a task branch are free; whatever changes `main` is your decision.
+
+**Added**
+- Skill `attack` (`/attack`): try to break finished work, keep every hole as a failing test, fix the cause, go again ([attack](docs/reference.md#attack)). `AGENTS.md` asks for a short form of it before a task is reported as done.
+- `/auto`: the reviewer now tries to break the branch and reproduces what it finds. The test of a finding is written before the fix; a second `wv review` shows only the fixes.
+- `vf` fails when a test that a finished step names under `Tests:` does not exist.
+- `vf --since <commit>`, config `fs.ask_write`, approval form `merge:<branch>`.
+- `AGENTS.md` and `CLAUDE.md` for work on the kit itself, and `tools/check.py`, which runs all of its checks at the same time.
+
+**Changed**
+- Merging into a protected branch asks, also with `--no-ff` (it used to pass); approve it in advance with `merge:main`. The other ways to move such a branch ask too: cherry-pick, revert, rebase, reset, `branch -f`, `update-ref`, `fetch . x:main`, `gh pr merge`. `git.protected_commit: "allow"` switches these questions off.
+- Subagents may commit on a task branch. While several share the tree they have to name their files.
+- The agent asks before it changes the guards' own files and settings, or writes in `.git/`.
+- The committed notes are scanned for secrets; before, `notes/` was left out.
+- `pl check` blocks `Files: .` and paths outside the repository.
+
+**Fixed**
+- `vf` forgot a weakened test as soon as it was committed, and the push never saw one. Test changes in earlier commits of the branch are now listed, and `wv done` judges what subagents committed. Tests renamed so that they never run, moved test files, `SkipTest`, `importorskip`, `--deselect` and `.only` count too. A user's `diff.noprefix` or a `-diff` attribute hid everything.
+- The secret scan missed `OPENAI_API_KEY = "…"`, keys in JSON, encrypted private keys, GitHub fine-grained, GitLab, Stripe and npm tokens, every file with a non-ASCII name, everything under `diff.noprefix`, and a large file that was deleted after `git add`.
+- Guard: commands behind `timeout`, `nice`, `xargs`, a line continuation, a here-string, `echo … | bash` or a git alias were not judged. `rm -rf .git`, `find -delete`, `git checkout <changed file>`, `cat .en*` and `git show HEAD:.env` passed. So did `vf; git commit`, which commits whatever the verdict is.
+- An option such as `push:main - no` under the header `Approvals` recorded an approval.
+- `./a.py` and `a.py` counted as two files, so two subagents could get the same one. A plan changed during a wave kept the old steps running.
+- A crash of the guard let the command through; now it asks. A config with a BOM or a block of the wrong type no longer switches settings off or stops `nt` and the git hooks.
+- Text with line breaks could forge an entry in `decisions.md` or tick a step. `nt` writes LF on Windows.
+
+**Migration:** run `install.py` with your usual flags and restart Claude Code. Two things may stop you that did not before: a plan whose `Tests:` name tests nobody wrote, and a commit with a key in `notes/`.
+
 ## 0.7.0
 
 One request for a large task, one round of questions, then the work runs by itself: [auto runs](docs/reference.md#auto-runs). The guards and the Stop hook interrupt much less, and the main session carries much less text.

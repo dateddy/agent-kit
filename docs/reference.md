@@ -63,6 +63,8 @@ Decisions: D-3a7f, D-91c2          (optional, from nt decide)
 - Commit: feat(search): add BM25   (optional; the commit subject of an auto run)
 ```
 
+Names under `Tests:` are a promise: once the step is done, `vf` fails for each `test_…` that is in no file of the repository. A test that a later step names too is due with that step; prose is not checked.
+
 The head may also have `Assumptions:` and `Approvals:` ([approvals](#approvals)).
 
 Other headings and prose may surround the contract; only the fields are checked.
@@ -72,6 +74,7 @@ Other headings and prose may surround the contract; only the fields are checked.
 | Every step has Files, Contract, Tests, Out of scope | BLOCK if missing |
 | Every listed file exists, is marked `(new)` in this or an earlier step, or was deleted on this branch | BLOCK otherwise (no hallucinated paths) |
 | No `TODO`, `TBD`, `???`, `<placeholder text>`; steps numbered 1..N | BLOCK |
+| `Files:` names the whole repository (`.`, `**`) or a path outside it | BLOCK: the scope check would check nothing |
 | `Decisions:` id not in `notes/decisions.md` | BLOCK; a superseded id WARNs and names the replacement |
 | `Needs:` names a later step, `Agent:` is not a known model, `Commit:` is not a Conventional Commit subject | BLOCK |
 | Manual verification, no tests, glob in Files, no `Done when:`, more than 8 steps (20 when the plan uses `Needs:`), a `Base:` that is not a branch or commit, an `Approvals:` entry nobody understands | WARN |
@@ -88,8 +91,10 @@ Other headings and prose may surround the contract; only the fields are checked.
 |---|---|---|
 | main session | yours; Sonnet is enough | starts subagents, runs `wv`, asks you once. Reads no source files |
 | `ak-planner` | Opus | reads the repo, writes the plan, returns decisions and approvals for you |
-| `ak-implementer` | Sonnet, or the step's `Agent:` | one step: its tests, then its code. No commits, no full test run |
-| `ak-reviewer` | Opus, read-only | compares the diff with the plan; real defects only |
+| `ak-implementer` | Sonnet, or the step's `Agent:` | one step: its tests, then its code. Leaves the check and the commit to `wv done`; may commit its own files by name |
+| `ak-reviewer` | Opus | tries to break the branch and reproduces what it finds. Changes nothing in the repository |
+
+**Attack, fix, test.** Each finding of the reviewer becomes a new step of the plan. The test it names is written first and seen to fail, then the cause is fixed; a second review looks only at the fixes. Outside an auto run the skill [`attack`](#attack) does the same.
 
 **Waves.** A step waits for the steps in `Needs:` and for every earlier step that lists one of its files, whatever `Needs:` says. All steps that wait for nothing form a wave, at most `waves.max_parallel`. A plan without `Needs:` is linear: every wave has one step.
 
@@ -99,13 +104,13 @@ Other headings and prose may surround the contract; only the fields are checked.
 | `wv next` | Starts the next wave and prints the subagents to start, each with its prompt. Prints a running wave again. BLOCKs on a protected branch |
 | `wv done` | Formats the changed Python files, runs `vf --affected` (the full `vf` for the last wave, or when no test covers the change), makes one commit per step, ticks the steps, starts the next wave |
 | `wv done --tests-ok "why"` | The same after `PASS WITH TEST CHANGES`, when the plan asks for the change. The reason and the list go into the final report |
-| `wv review` | Writes the plan and the whole diff to `.agentkit/state/review.md` for the reviewer |
+| `wv review` | Writes the plan and the whole diff (up to about 100k tokens) to `.agentkit/state/review.md` for the reviewer; the second time only what changed since the first (`--all`: everything) |
 | `wv finish` | Commits, assumptions, notes and what was put off. Runs `vf` again if anything changed since the last full run |
 | `wv stop` | Gives up the running wave; files and ticks stay |
 
-When a wave fails, nothing is committed. `wv done` names the step it suspects: the first time the same subagent gets the output back, the second time a new one on Opus, the third time you are asked. The steps of a wave share one work tree. While two or more run, git commands that change it for everyone (`stash`, `switch`, `reset`, …) are blocked in subagents.
+When a wave fails, nothing is committed. `wv done` names the step it suspects: the first time the same subagent gets the output back, the second time a new one on Opus, the third time you are asked. The steps of a wave share one work tree. While two or more run, git commands that change it for everyone (`stash`, `switch`, `reset`, …) are blocked in subagents, and so is a commit that would take the files of the others (`git add .`, `git commit -a`); `git commit -m "…" -- <own files>` passes. When a step of the plan changes while a wave runs, `wv next` starts it again.
 
-<a id="approvals"></a>**Approvals.** What you allow before the run is not asked again. There are two ways: accept a plan with an `Approvals:` line in plan mode, or pick options in a question with the header `Approvals`. Only an option you picked counts, not text you typed. Forms: `push:<branch>`, `commit:<branch>`, `git:<command>`, `write:<path>`, `delete:<path>`, with globs. They are valid for this session and 24 hours. They never lift a BLOCK. The agent cannot write the file that holds them.
+<a id="approvals"></a>**Approvals.** What you allow before the run is not asked again. There are two ways: accept a plan with an `Approvals:` line in plan mode, or pick options in a question with the header `Approvals`. Only an option you picked counts, not text you typed. Forms: `push:<branch>`, `merge:<branch>`, `commit:<branch>`, `git:<command>`, `write:<path>`, `delete:<path>`, with globs. They are valid for this session and 24 hours. They never lift a BLOCK. The agent cannot write the file that holds them.
 
 A question that comes up in a subagent anyway would stop the run until you answer. It is refused instead, and `wv finish` lists it (`guards.subagent_ask`).
 
@@ -147,11 +152,15 @@ The verdict line carries its exit code (`PASS (exit 0)`, `FAIL (exit 1)`, `NOTHI
 
 **What runs:** ruff, pytest and diff-cover by default; flake8 / black / mypy / pyright, `package.json` scripts and `tsc`, `go vet`/`go test`, `cargo clippy`/`cargo test` and Makefile targets when the project uses them. Under `auto` a missing tool is a SKIP that the verdict names; `unittest` runs when pytest is missing or broken; when no lint, typecheck or test command ran at all the verdict is NOTHING VERIFIED, not PASS. Override any stage in the `verify` block of `.agentkit.json`. **Integrity:** deleted test files, new `skip`/`xfail` markers and removed assertions. **Inner loop:** `vf --affected` runs only the tests `rmap --zone-from-diff` says can be affected; a full `vf` is still required before saying "done".
 
-**Commands:** `vf` · `vf --only lint,tests` · `vf --affected` · `vf --detect` · `vf --no-guard`. Stages and hook mode in detail: [Guards](#verify-stages).
+**Commands:** `vf` · `vf --only lint,tests` · `vf --affected` · `vf --detect` · `vf --since <commit>` · `vf --no-guard`. Stages and hook mode in detail: [Guards](#verify-stages).
 
 ### debugging-systematically
 
 **What it does:** stops guess-and-edit debugging. The agent classifies the failure first (code, data, llm), follows that layer's procedure and proves the cause before it changes code. Checklists with the common causes per layer: `reference/layers.md`. The root cause goes into the fix commit's body (`Cause: …`), so `git log --grep` finds it later.
+
+### attack
+
+**What it does:** looks for the holes in finished work before somebody else does. The agent writes down what must always hold, tries to break it (odd input, a second run, other systems, checks that pass without looking), and keeps only what it can reproduce. Every hole becomes a failing test, then a fix, and the next round starts with the fixes. `/attack` takes the changes of the branch, `/attack <file or feature>` a part of the project. `AGENTS.md` asks for a short form of it before any task is reported as done.
 
 ### run and rmap
 
@@ -179,7 +188,7 @@ ERRORS (2 unique):
 | Key | Default | Meaning |
 |---|---|---|
 | `git.protected_branches` | `main`, `master`, `develop`, `release/*` | Branches the guards protect |
-| `git.protected_commit` | `ask` | `ask` (you approve), `allow` or `block` for a commit on, or push to, a protected branch |
+| `git.protected_commit` | `ask` | `ask` (you approve), `allow` or `block` for a commit on, a merge into, or a push to a protected branch. Commits on every other branch are free |
 | `git.commit_types`, `git.scopes`, `git.strict_scopes` | Conventional Commits types, `[]`, `false` | `commit-msg` hook: allowed types and scopes (strict: an unknown scope is a BLOCK, else a WARN) |
 | `git.subject_max`, `git.body_wrap` | `72`, `100` | Commit message limits |
 | `git.max_file_mb` | `5` | `pre-commit` hook: larger files are blocked |
@@ -204,6 +213,7 @@ ERRORS (2 unique):
 | `fs.outside_repo_write` | `ask` | `ask` or `block` for writing, editing or deleting a file outside the repo |
 | `fs.allow_write` | `/tmp/**`, `~/.cache/**`, `{tmp}/**` | Paths outside the repo that are always writable (`{tmp}`: the scratch folder of the OS) |
 | `fs.deny_read`, `fs.allow_read` | `~/.ssh/**`, `~/.aws/**`, `**/.env`, `**/*.pem`, …; `**/.env.example`, … | Files no tool may read; exceptions |
+| `fs.ask_write` | `.agentkit.json`, `.agentkit/scripts/**`, `.claude/settings.json`, `.claude/settings.local.json` | Files in the repo that you are asked about before they change, because they set what the guards do; `[]` for none |
 
 Stage names: `format`, `lint`, `typecheck`, `tests`, `integrity`, `diff-cover`, `scope`. The stage keys that 0.5.0 had under `guards` (`ruff`, `pytest`, `fail_under`, `hook_stages`, …) still work and print a WARN; `vf --print-migrated-config` prints the new block. To drop a whole guard, delete its entry from the settings file.
 
@@ -221,7 +231,7 @@ Git workflow (commit, push, PR) belongs to the **`commit-commands@claude-plugins
 
 | Hook | Runs | Effect |
 |---|---|---|
-| `pre-commit` | `.agentkit/scripts/gitkit.py scan --staged` | A secret, a `.env`/key file or an oversized file in the staged changes rejects the commit |
+| `pre-commit` | `.agentkit/scripts/gitkit.py scan --staged` | A secret, a `.env`/key file or an oversized file in the staged changes rejects the commit. The committed notes are scanned too |
 | `commit-msg` | `.agentkit/scripts/gitkit.py lint-msg "$1"` | A message that is not a valid Conventional Commit rejects the commit; `Merge`, `Revert`, `fixup!`, `squash!` pass; a body may carry an `Assumptions:` block |
 
 - Only exit code `1` (BLOCK) rejects the commit; a WARN (`2`) passes. If `gitkit.py` is missing the hook **fails loudly** ("run install.py again") instead of skipping the check; the same holds for a 0.4.0 hook once the old skill is gone (the installer leaves a small shim at the old path and WARNs).
@@ -264,16 +274,20 @@ Rules in `AGENTS.md` and `SKILL.md` are advice the model can ignore. The guards 
 | Rule | Decision | Setting |
 |---|---|---|
 | `git merge` on a protected branch without `--no-ff`, with `--ff-only` or `--squash` | BLOCK | `git.protected_branches` |
-| commit on, or push to, a protected branch | ask | `git.protected_commit` (`ask`/`allow`/`block`) |
-| `--no-verify`; `-n` on `git commit`; `git -c core.hooksPath=…`; `git config … core.hooksPath` (reading or unsetting passes) | BLOCK | |
+| commit on, merge into (`--no-ff`, `gh pr merge`), or push to a protected branch | ask | `git.protected_commit` (`ask`/`allow`/`block`) |
+| the other ways to change one: on it `cherry-pick`, `revert`, `am`, `rebase`, `reset <commit>`, `pull <remote> <other branch>`; from anywhere `branch -f\|-M\|-d main`, `switch -C main`, `update-ref`, `fetch . x:main`. A plain `git pull` passes | ask | `git.protected_commit` |
+| `--no-verify`; `-n` on `git commit`; `git -c core.hooksPath=…`; `git config … core.hooksPath` (reading or unsetting passes); `GIT_CONFIG_KEY_n=core.hooksPath`, `HUSKY=0`, `SKIP=…` | BLOCK | |
 | force push to a protected branch | BLOCK | |
 | force push to another branch | ask | `guards.destructive` |
 | `reset --hard\|--merge\|--keep`, `clean -f`, `stash drop\|clear`, `checkout -- <path>`, `restore` without `--staged`, `push --delete`, `filter-branch`, `update-ref -d`, `reflog expire`, `gc --prune=now`, `branch -D` or `-d --force` | ask | `guards.destructive` (`ask`/`block`/`allow`) |
 | `branch -D` where every operand is a local branch whose upstream `git branch -vv` shows as `[origin/x: gone]` (what `/clean_gone` deletes); never a protected branch, never `-r`, not under `guards.destructive=block` | allow | |
 | `verify.py`, `vf` or `verify.sh` piped into another command. `> log`, `\|\|`, a pipe into `tail`, `tee` or `cat` at the end of the line, and `set -o pipefail` pass | BLOCK | |
-| `git stash`, `switch`, `reset`, … in a subagent while two or more steps run | BLOCK | |
-| Writing the file that holds the approvals | BLOCK | |
-| Edit/Write of a file outside the repo; in Bash `rm`, `mv`, `cp` (destination), `ln`, `touch`, `mkdir`, `chmod`, `tee`, `sed -i`, … and redirects with a target outside the repo. The scratch folder and Claude Code's own plans and memory (`~/.claude/plans`, `~/.claude/projects/*/memory`) pass | ask | `fs.outside_repo_write`, `fs.allow_write` |
+| `vf; git commit` or `vf \|\| true` followed by `git commit` or `git push`: it does not wait for the verdict. `vf && git commit` passes, in PowerShell `vf; if ($?) { … }` | BLOCK | |
+| `git stash`, `switch`, `reset`, …, `git add .` and `git commit -a` in a subagent while two or more steps run | BLOCK | |
+| Writing the file that holds the approvals, or running the hook that writes it by hand | BLOCK | |
+| Changing the guards' own files and settings; writing in `.git/` (except `info/exclude` and lock files) | ask | `fs.ask_write` |
+| `find … -delete`, `find … -exec rm`, `… \| xargs rm` when a file git cannot bring back would go | ask | `guards.destructive` |
+| Edit/Write of a file outside the repo; in Bash `rm`, `mv`, `cp` (destination), `ln`, `touch`, `mkdir`, `chmod`, `tee`, `sed -i`, `curl -o`, `tar -C`, `rsync`, … and redirects with a target outside the repo. The scratch folder and Claude Code's own plans and memory (`~/.claude/plans`, `~/.claude/projects/*/memory`) pass | ask | `fs.outside_repo_write`, `fs.allow_write` |
 | `rm`, `mv`, `dd`, `sed -i` or `>` whose target holds a variable the guard cannot resolve (it follows assignments earlier in the command, `$TEMP`, `$(pwd)`, `$(mktemp)` and loops over literal words), or is relative to a `cd` it lost track of | ask | `guards.destructive` |
 | `rm -r` (PowerShell: `Remove-Item` on a directory) inside the repo when the directory holds something git cannot bring back: ignored, untracked or modified files, or another repository. Caches and build output (`__pycache__`, `.venv`, `node_modules`, `build`, `dist`, …) and fully committed directories pass | ask | `guards.destructive` |
 | a Bash word that resolves to a file matching `fs.deny_read` (`cat ~/.ssh/id_rsa`, `git add .env`), unless `fs.allow_read` matches | BLOCK | `fs.deny_read`, `fs.allow_read` |
@@ -288,9 +302,9 @@ Rules in `AGENTS.md` and `SKILL.md` are advice the model can ignore. The guards 
 | `lint` | `ruff check` and `ruff format --check` | any violation or unformatted file |
 | `typecheck` | mypy, pyright, `tsc`, … when the project configures it | a type error |
 | `tests` | `pytest --cov --cov-report=xml:<verify.coverage_xml>` | a test fails; none collected is a SKIP unless `verify.tests` is `true` |
-| `integrity` | the diff of the test files | never; a deleted test, a new `skip` or a removed assertion gives `PASS WITH TEST CHANGES (exit 2)`: the agent must ask you |
+| `integrity` | the diff of the test files | never; a test that is deleted, moved away or renamed so that it no longer runs, a new `skip` or a removed assertion gives `PASS WITH TEST CHANGES (exit 2)`: the agent must ask you. Changes in earlier commits of the branch are listed on every run and on the push, without exit 2 (`--since <commit>` judges them too) |
 | `diff-cover` | coverage of the **changed lines only** against the base branch | below `fail_under` (default 90); skipped when tests failed. A changed Python file that no test imports counts as uncovered (the output says `No test imports: …`, also when the tested lines of a big branch keep the total above `fail_under`), and so do new files that are not committed yet. Files left out by the project's coverage settings (`omit`, `source`, `include`) stay out |
-| `scope` | changed files against the `Files:` of plan steps **1..active**, the ticked ones and the ones subagents are working on. The Stop hook accepts the files of every step | `Out-of-plan file: X.` A file passes if a decision logged on this branch names its full path (`nt decide --topic scope --text "src/x.py: needed by step 1"`). Compared with the plan's `Base:` branch when it has one. Skipped without a plan (lite path) |
+| `scope` | the test names of the due steps ([plans](#plans)); changed files against the `Files:` of plan steps **1..active**, the ticked ones and the ones subagents are working on. The Stop hook accepts the files of every step | `Out-of-plan file: X.` A file passes if a decision logged on this branch names its full path (`nt decide --topic scope --text "src/x.py: needed by step 1"`). Compared with the plan's `Base:` branch when it has one. Skipped without a plan (lite path) |
 
 <a id="verify-hook-mode"></a>**Hook mode (`--hook`, the `Stop` hook) blocks only on what the agent can fix alone.** A plan that is saved but not applied (no task note) is `SKIP  plan not applied yet`; no plan is `SKIP` (lite path); `stop_hook_active: true` in the hook JSON ([hooks docs](https://code.claude.com/docs/en/hooks)) prints the summary and exits 0, so a stop is blocked at most once per chain. The hook also stays silent while subagents work, and when nothing changed since its last PASS. A finding it has blocked on once is shown again but does not block again until a PASS.
 
@@ -303,6 +317,8 @@ Rules in `AGENTS.md` and `SKILL.md` are advice the model can ignore. The guards 
 | `pre-push` | any non-zero |
 
 Debug output always goes to stderr; stdout is reserved for the "ask" JSON.
+
+A guard that fails on a call (a bug, not a decision) asks you instead of letting the call through. Git aliases are judged as what they stand for; programs that only run another one (`timeout`, `nice`, `xargs`, `env`, …), `bash -c`, here-strings and pipes into a shell are looked into, three levels deep.
 
 ### Known limits
 

@@ -3,7 +3,7 @@
 
   "git": {
     "protected_branches": ["main", "master", "develop", "release/*"],
-    "_protected_commit": "ask = agent must get your yes (default) | allow = no question | block = always refuse",
+    "_protected_commit": "a commit on, a merge into or a push to a protected branch: ask = agent must get your yes (default) | allow = no question | block = always refuse. Other branches take commits freely",
     "protected_commit": "ask",
     "commit_types": ["feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert"],
     "scopes": [],
@@ -85,6 +85,8 @@
     "_deny_read": "files no tool may read: a Bash command with any word naming one is blocked, and install.py --guards adds them as Read() rules to permissions.deny of the Claude Code settings (Claude Code applies a Read deny rule to Grep and Glob too, best effort)",
     "deny_read": ["~/.ssh/**", "~/.aws/**", "~/.config/gh/**", "~/.gnupg/**", "**/.env", "**/.env.*", "**/*.pem", "**/id_rsa*"],
     "_allow_read": "exceptions to deny_read (templates people commit on purpose); written as Read(!pattern) carve-outs, which Claude Code honours only for relative patterns",
-    "allow_read": ["**/.env.example", "**/.env.sample", "**/.env.template"]
+    "allow_read": ["**/.env.example", "**/.env.sample", "**/.env.template"],
+    "_ask_write": "files in the repo that set what the guards do: the agent needs your yes to change them; [] = no question",
+    "ask_write": [".agentkit.json", ".agentkit/scripts/**", ".claude/settings.json", ".claude/settings.local.json"]
   }
 }

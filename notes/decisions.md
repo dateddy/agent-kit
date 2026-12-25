@@ -243,3 +243,15 @@ Why: 89 of 127 real asks were about shell variables; 14 were about something tha
 ## D-ada5 · 2026-12-25 · verify-pipe · feat/auto-orchestration
 vf piped into tail, tee or cat at the end of a line is allowed; head, grep and any chain on its exit status stay blocked.
 Why: The verdict is the last line; the original failure was a commit chained on the exit status of tail.
+
+## D-b566 · 2026-12-26 · git · feat/auto-orchestration
+Commits on a task branch or worktree are free, for subagents too. Only what changes a protected branch needs the user: commit on it, merge into it (--no-ff as well), push, and every other way to move it. Approval form merge:<branch>.
+Why: The user's rule of 2026-12-26: restrict merge and commit on main only.
+
+## D-72e8 · 2026-12-26 · workflow · feat/auto-orchestration
+Finished work is attacked before it is reported: suspected holes are reproduced, each one becomes a failing test first, then a fix, and the fixes are attacked again. In /auto the reviewer does it (two rounds), elsewhere the skill attack.
+Why: 0.7.0 passed its 222 unit tests, and still judged 100 of the attack commands too mildly; vf, the plan check, the notes and the secret scan had holes too.
+
+## D-8bf1 · 2026-12-26 · repo · feat/auto-orchestration
+BACKLOG.md and FAILURES.md of the kit repo are local files of the maintainer: gitignored, not linked from tracked files. Projects that install the kit keep a committed FAILURES.md, created from templates/FAILURES.md.
+Why: The user wants them tracked on their machine only.

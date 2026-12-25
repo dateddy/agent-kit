@@ -2,7 +2,8 @@
 back of verify, plans that turn the scope check off, notes that forge an entry. Stdlib unittest.
 
 Run: python -m unittest scripts/tests/test_attacks_py.py -v
-Every test here failed before its fix. A new hole goes in the same way: reproduce it here first, then close it.
+The tests failed on 0.7.0, apart from the ordinary uses next to them, which must stay allowed. A new hole goes in the same way:
+reproduce it here first, then close it.
 The commands that got past the guard are in test_guard_py.py (AttackTests), those of a wave in test_wave_py.py.
 """
 
