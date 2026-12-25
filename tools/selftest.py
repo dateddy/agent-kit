@@ -1166,6 +1166,48 @@ def auto_run(t: T):
     check(not left, f"not committed: {left}")
 
 
+@scenario("AU2", "installed hooks: what the user approves up front is not asked again; what a subagent may not do is put off and listed at the end")
+def auto_approvals(t: T):
+    need_jq()
+    d = guards_repo(t, "au2")
+    t.commit(d, "chore: agent-kit")
+    git(d, "switch", "-q", "-c", "feat/x")
+    hooks = settings_of(d)["hooks"]
+
+    def fire(event: str, tool: str, tool_in: dict, **more) -> tuple[int, str]:
+        """Run the installed hook commands of this tool the way Claude Code does; the first one that says something."""
+        data = {"hook_event_name": event, "tool_name": tool, "tool_input": tool_in, "session_id": "s1", "cwd": str(d), **more}
+        for g in hooks[event]:
+            if tool in g["matcher"].split("|"):
+                p = subprocess.run([bash_exe(), "-c", g["hooks"][0]["command"]], cwd=d, input=json.dumps(data), capture_output=True, text=True,
+                                   encoding="utf-8", errors="replace", env=child_env({"CLAUDE_PROJECT_DIR": d.as_posix()}))
+                if p.returncode or p.stdout.strip():
+                    return p.returncode, p.stdout + p.stderr
+        return 0, ""
+
+    push = {"command": "git push origin --delete old"}
+    code, out = fire("PreToolUse", "Bash", push)
+    check(code == 0 and '"ask"' in out.replace(" ", "").replace("permissionDecision", ""), f"main session is not asked: {code} {out[:300]}")
+    code, out = fire("PreToolUse", "Bash", push, agent_id="a1", agent_type="ak-implementer")
+    check(code == 2 or "deny" in out, f"a subagent is not refused: {code} {out[:300]}")
+    outside = (t.base / "outside" / "x.txt").as_posix()
+    cfg = json.loads((d / ".agentkit.json").read_text(encoding="utf-8"))
+    cfg["fs"]["allow_write"] = []  # the test itself runs in the OS scratch directory
+    (d / ".agentkit.json").write_text(json.dumps(cfg), encoding="utf-8")
+    write = {"file_path": outside, "content": "x"}
+    code, out = fire("PreToolUse", "Write", write)
+    check("ask" in out, f"a write outside the repo is not asked: {code} {out[:300]}")
+    label = f"write:{t.base.as_posix()}/outside/**"
+    q = {"question": "Allow?", "header": "Approvals", "multiSelect": True, "options": [{"label": label, "description": "x"}, {"label": "push:main", "description": "y"}]}
+    code, out = fire("PostToolUse", "AskUserQuestion", {"questions": [q]}, tool_response={"questions": [q], "answers": {"Allow?": label}})
+    check("the user approved" in out and "push:main" not in out, f"answers hook: {code} {out[:300]}")
+    code, out = fire("PreToolUse", "Write", write, agent_id="a1", agent_type="ak-implementer")
+    check(code == 0 and "ask" not in out and "deny" not in out, f"approved, but still stopped: {code} {out[:300]}")
+    log = (d / ".agentkit/state/deferred.jsonl").read_text(encoding="utf-8").splitlines()
+    check(len(log) == 1 and "ak-implementer" in log[0], f"put off: {log}")
+    check(".agentkit/state" not in git(d, "status", "--porcelain"), "the state files show up in git")
+
+
 @scenario("B5", "--with was removed in 0.5.0: any value exits 1, names the CHANGELOG and writes nothing")
 def with_flag_removed_exits_1(t: T):
     for val in ("grill,debug", "experiments", "bogus"):
