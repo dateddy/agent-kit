@@ -17,8 +17,10 @@ broken falls back to `python -m unittest discover` when it has unittest.TestCase
 --hook: 0 pass, 2 fail (exit 2 stops Claude from finishing and feeds stderr back; exit 1 would not block). It blocks
 only on what the agent can fix alone; a plan saved but not applied (no task note) is a SKIP. If the hook JSON on stdin
 has "stop_hook_active": true (Claude is already continuing because of a Stop hook) it never exits 2: it prints the
-summary and exits 0, so a stop is blocked at most once per chain. A tree with nothing changed against the base branch
-exits 0 at once. --edit: 0, or 2 when ruff left problems or is missing. All output goes to stderr; the VERDICT line
+summary and exits 0, so a stop is blocked at most once per chain. It also exits 0 at once when nothing changed against
+the base branch, when nothing changed since its last PASS, and while subagents are still working on the tree. A finding
+it has blocked on before is reported but does not block again (.agentkit/state/stop.json; a PASS clears it).
+--edit: 0, or 2 when ruff left problems or is missing. All output goes to stderr; the VERDICT line
 is the result. Full logs: .agentkit/logs/verify-<stage>.log.
 
 Config (.agentkit.json, block `verify`): <stage>: "auto" | "<command>" | false, plus ruff_cmd, pytest_cmd, pytest_args,
@@ -33,6 +35,7 @@ from __future__ import annotations
 import argparse
 import ast
 import fnmatch
+import hashlib
 import importlib.util
 import json
 import os
@@ -43,12 +46,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import akcore as ak  # noqa: E402
-from plan import base_line, planned_files  # noqa: E402
+from guard import running_steps  # noqa: E402
+from plan import base_line, load_json, planned_files, write_state  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ALL_STAGES = ("format", "lint", "typecheck", "tests", "integrity", "diff-cover", "scope")
 PROJECT_STAGES = ("lint", "typecheck", "tests")  # formatting alone verifies nothing
 NO_AFFECTED = "no affected tests"
+NOT_NARROWED = "the test command cannot be narrowed to affected tests"
 HOOK_DEFAULT = ("lint", "tests", "integrity", "scope")
 QUIET = {"format", "typecheck", "integrity"}  # a SKIP row of these is not printed (the 0.5.0 summary had four rows)
 KEY = {"diff-cover": "diff_cover"}
@@ -78,7 +83,10 @@ def default_ignores(cfg: ak.Cfg, xml: str) -> list[str]:
     custom = ak.as_list(cfg.verify("scope_ignore"))
     pats = custom or [".agentkit/*", ".agentkit.json", f"{cfg.get('notes.dir', 'notes')}/*", "FAILURES.md", ".coverage",
                       ".coverage.*", "coverage.xml"]
-    return [*pats, xml, ".agentkit/logs/*", ".agentkit/state/*", ".agentkit/cache/*", ".agentkit/tmp/*"]
+    skills = cfg.root / ".agentkit" / "skills"  # what the installer writes into .claude/ is no more part of a task than .agentkit/
+    ours = [f".claude/skills/{d.name}/*" for d in skills.iterdir()] if skills.is_dir() else []
+    return [*pats, xml, ".agentkit/logs/*", ".agentkit/state/*", ".agentkit/cache/*", ".agentkit/tmp/*", ".claude/agents/ak-*.md", *ours,
+            "__pycache__/*", "*/__pycache__/*", ".pytest_cache/*", ".ruff_cache/*"]
 
 
 def ignored(path: str, patterns: list[str]) -> bool:
@@ -138,6 +146,7 @@ class Ctx:
         self.selected: list[str] = []
         self.narrow = mode == "hook" or args.affected
         self._detected: dict | None = None
+        self.failed = False
 
     @property
     def detected(self) -> dict:
@@ -449,7 +458,7 @@ def stage_tests(ctx: Ctx) -> Res:
         if ctx.narrow:
             cmd = narrow_test_cmd(ctx.root, cmd, tests)
             if cmd is None:
-                return not_checked("the test command cannot be narrowed to affected tests")
+                return not_checked(NOT_NARROWED)
         res = run_shell_stage(ctx, "tests", cmd)
     else:
         res = run_python_tests(ctx, tests)
@@ -676,7 +685,8 @@ def stage_scope(ctx: Ctx) -> Res:
         return Res("SKIP", "plan not applied yet (no task note): run pl apply once the plan is accepted")
     if not ctx.base:
         return Res("FAIL", detail="no base branch found: set notes.base_branch in .agentkit.json")
-    allowed, why = planned_files(plan, tasks / f"{ak.slug(ctx.branch)}.md")
+    # the Stop hook only asks "is this file in the plan at all"; which step is due is a question for vf
+    allowed, why = planned_files(plan, tasks / f"{ak.slug(ctx.branch)}.md", running_steps(ctx.root.as_posix()), every=ctx.mode == "hook")
     if why:
         return Res("FAIL", detail=why)
     logged = branch_decisions(ctx)
@@ -735,6 +745,57 @@ def select(ctx: Ctx, fail) -> tuple[list[str], str]:
         if ctx.mode == "hook":
             return list(HOOK_DEFAULT), "default Stop stages"
     return list(ALL_STAGES), ""
+
+
+# ---------------------------------------------------------------- the Stop hook's memory
+STOP_STATE = Path(".agentkit") / "state" / "stop.json"  # {"pass": fingerprint of the last PASS, "seen": findings blocked on}
+AGENT_TASKS = ("subagent", "workflow", "teammate")
+
+
+def agents_working(raw: str, root: Path) -> bool:
+    """Subagents are still changing the tree, so there is nothing to judge yet. Claude Code lists what runs in
+    `background_tasks`; an older version does not, and then the wave file of wave.py tells."""
+    try:
+        tasks = json.loads(raw).get("background_tasks")
+    except (ValueError, AttributeError):
+        tasks = None
+    if isinstance(tasks, list):
+        return any(isinstance(t, dict) and t.get("type") in AGENT_TASKS for t in tasks)
+    return bool(running_steps(root.as_posix()))
+
+
+def fingerprint(ctx: Ctx, selected: list[str]) -> str:
+    """Changes when a file the stages read changes: HEAD, the changed files, the config, the plan and the decisions."""
+    tasks, slug = ctx.cfg.notes_dir() / "tasks", ak.slug(ctx.branch or "detached")
+    files = [ctx.root / f for f in ctx.changed] + [ctx.root / ".agentkit.json", tasks / f"{slug}.md", tasks / f"{slug}.plan.md",
+                                                   ctx.cfg.notes_dir() / "decisions.md"]
+    parts = [ctx.branch, ctx.base, *ak.git_lines(["rev-parse", "HEAD", *([ctx.base] if ctx.base else [])], ctx.root), *selected]
+    for f in files:
+        try:
+            st = f.stat()
+            parts.append(f"{f.as_posix()}:{st.st_size}:{st.st_mtime_ns}")
+        except OSError:
+            parts.append(f"{f.as_posix()}:gone")
+    return hashlib.sha256("\n".join(parts).encode("utf-8", "replace")).hexdigest()
+
+
+def new_findings(ctx: Ctx, rows: list[tuple[str, Res]]) -> bool:
+    """True when a failing stage reports something the hook has not blocked on yet; remembers what it reports now."""
+    lines = {f"{ctx.branch}|{stage}|{re.sub(r'[0-9]+', '#', x.strip())}"[:240]
+             for stage, res in rows if res.status == "FAIL" for x in (res.detail or res.note or "failed").splitlines() if x.strip()}
+    state = load_json(ctx.root / STOP_STATE)
+    seen = [x for x in state.get("seen") or [] if isinstance(x, str)]
+    fresh = lines - set(seen)
+    if fresh:
+        save_stop(ctx.root, {"seen": [*seen, *sorted(fresh)][-1000:]})
+    return bool(fresh)
+
+
+def save_stop(root: Path, state: dict) -> None:
+    try:
+        write_state(root / STOP_STATE, json.dumps(state, indent=1, ensure_ascii=False) + "\n")
+    except OSError:
+        pass  # a read-only checkout: the hook then judges every stop
 
 
 # ---------------------------------------------------------------- modes
@@ -894,11 +955,19 @@ def main(argv: list[str] | None = None) -> int:
                 bad = "" if found else "  [tool not installed]"
                 print(f"{st:10} {cmd:40} ({why}){bad}")
             return 0
-        ctx.changed = changed_files(root, ctx.base, ctx.ignores)
-        if mode == "hook" and not ctx.changed:
+        if mode == "hook" and agents_working(raw_in, root):
             return 0
+        ctx.changed = changed_files(root, ctx.base, ctx.ignores)
+        mark = ""
+        if mode == "hook":
+            mark = fingerprint(ctx, selected)
+            if not ctx.changed or load_json(root / STOP_STATE).get("pass") == mark:
+                return 0
         say(*cfg.warnings)
-        return run_all(ctx, selected, src, stop_active, fail_rc)
+        rc = run_all(ctx, selected, src, stop_active, fail_rc)
+        if mark and rc == 0 and not ctx.failed:
+            save_stop(root, {"pass": mark})
+        return rc
     except Abort as e:
         return e.rc
 
@@ -924,6 +993,7 @@ def run_all(ctx: Ctx, selected: list[str], src: str, stop_active: bool, fail_rc:
         ran |= stage in PROJECT_STAGES and (res.status in ("PASS", "FAIL") or res.note == NO_AFFECTED)
         failed |= res.status == "FAIL"
         warned |= res.status == "WARN"
+    ctx.failed = failed
     for stage, res in rows:
         if res.status == "SKIP" and stage in QUIET and not res.unchecked:
             continue
@@ -955,6 +1025,10 @@ def run_all(ctx: Ctx, selected: list[str], src: str, stop_active: bool, fail_rc:
     if stop_active:
         say("VERDICT: FAIL (exit 0, not blocking: stop_hook_active is true, this stop was already blocked once) - "
             "report the failing stage to the user")
+        return 0
+    if ctx.mode == "hook" and not new_findings(ctx, rows):
+        say("VERDICT: FAIL (exit 0, not blocking: every finding above was reported at an earlier stop) - it still has to be fixed "
+            "before the work is done")
         return 0
     say(f"VERDICT: FAIL (exit {fail_rc}) - fix the failing stage above and re-run verify.py")
     return fail_rc
