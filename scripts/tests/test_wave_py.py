@@ -1,0 +1,286 @@
+"""Tests for scripts/wave.py: which steps go together, what is committed, and what happens when a wave fails. Stdlib unittest.
+
+Run: python -m unittest scripts/tests/test_wave_py.py -v
+The project's test command is a small script (check.py): it fails while a file named FAIL exists and prints that file.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+os.environ["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(tempfile.gettempdir()))
+SCRIPTS = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SCRIPTS))
+import plan as pl  # noqa: E402
+
+CHECK = "import pathlib, sys\np = pathlib.Path('FAIL')\nprint(p.read_text() if p.exists() else 'ok')\nsys.exit(p.exists())\n"
+CONFIG = {"notes": {"base_branch": "main"},
+          "verify": {"tests": "python check.py", "lint": False, "format": False, "typecheck": False, "diff_cover": False}}
+
+
+def step(n, files, needs=None, **more):
+    lines = [f"### Step {n}: Make part {n}", f"- Files: {files}", f"- Contract: part {n}", f"- Tests: test_{n}", "- Out of scope: the rest"]
+    if needs is not None:
+        lines.append(f"- Needs: {needs}")
+    return "\n".join([*lines, *(f"- {k}: {v}" for k, v in more.items())]) + "\n"
+
+
+def plan(*steps):
+    return "# Plan: demo\nDone when: check.py passes\n\n" + "\n".join(steps)
+
+
+# 1 and 2 are independent, 3 joins them
+DIAMOND = plan(step(1, "a.txt (new)", "none", Agent="haiku"), step(2, "b.txt (new)", "none", Commit="fix(b): add part two"),
+               step(3, "c.txt (new)", "1, 2"))
+
+
+def git(cwd, *args):
+    p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8")
+    if p.returncode:
+        raise AssertionError(f"git {args}: {p.stderr}")
+    return p.stdout
+
+
+class NeedsTests(unittest.TestCase):
+    """plan.needs(): the order is taken from Needs: and from shared files."""
+
+    def needs(self, *steps):
+        return pl.needs(pl.parse(plan(*steps))["steps"])
+
+    def test_without_needs_the_plan_is_linear(self):
+        self.assertEqual(self.needs(step(1, "a"), step(2, "b"), step(3, "c")), {1: set(), 2: {1}, 3: {1, 2}})
+
+    def test_needs_none_makes_steps_independent(self):
+        self.assertEqual(self.needs(step(1, "a", "none"), step(2, "b", "none"), step(3, "c", "2")), {1: set(), 2: set(), 3: {2}})
+
+    def test_a_shared_file_orders_two_steps_whatever_the_plan_says(self):
+        self.assertEqual(self.needs(step(1, "a, src/x.py", "none"), step(2, "src/x.py", "none"))[2], {1})
+        self.assertEqual(self.needs(step(1, "src/", "none"), step(2, "src/x.py", "none"))[2], {1}, "a directory and a file in it")
+        self.assertEqual(self.needs(step(1, "src/x.py", "none"), step(2, "src/*.py", "none"))[2], {1}, "a glob")
+
+
+class WaveCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="ak-wave-"))
+
+    @classmethod
+    def tearDownClass(cls):
+        def onerr(fn, path, _exc):
+            os.chmod(path, 0o700)
+            fn(path)
+
+        shutil.rmtree(cls.tmp, onerror=onerr)
+
+    def start(self, text=DIAMOND, cfg=None, branch="feat/demo"):
+        self.repo = Path(tempfile.mkdtemp(prefix="repo-", dir=self.tmp))
+        git(self.repo, "init", "-q", "-b", "main")
+        for k, v in (("user.name", "tester"), ("user.email", "t@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")):
+            git(self.repo, "config", k, v)
+        self.put("check.py", CHECK)
+        self.put("old.txt", "old\n")
+        self.put(".gitignore", "FAIL\n__pycache__/\n.agentkit/\nnotes/tasks/\n")
+        self.put(".agentkit.json", json.dumps({**CONFIG, **(cfg or {})}))
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "chore: start")
+        if branch:
+            git(self.repo, "switch", "-q", "-c", branch)
+            self.apply(text)
+
+    def apply(self, text):
+        f = self.repo / "notes" / "tasks" / "feat--demo.plan.md"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text, encoding="utf-8")
+        rc, out = self.run_s("plan.py", "apply")
+        self.assertNotEqual(rc, 1, out)
+        return out
+
+    def put(self, path, text="x\n"):
+        p = self.repo / path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(text.encode("utf-8"))
+
+    def run_s(self, name, *args):
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+        p = subprocess.run([sys.executable, str(SCRIPTS / name), *args], cwd=self.repo, stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, encoding="utf-8", env=env)
+        return p.returncode, p.stdout + p.stderr
+
+    def wv(self, *args, rc=0):
+        got, out = self.run_s("wave.py", *args)
+        self.assertEqual(got, rc, f"wave.py {args}: {out}")
+        return out
+
+    def log(self):
+        return [x for x in git(self.repo, "log", "--reverse", "--format=%s", "main..HEAD").splitlines() if x]
+
+    def running(self):
+        return json.loads((self.repo / ".agentkit/state/run.json").read_text(encoding="utf-8")).get("running")
+
+
+class FlowTests(WaveCase):
+    def test_the_whole_run_parallel_then_linear(self):
+        self.start()
+        self.assertIn("3 steps in 2 waves", self.wv("show"))
+        out = self.wv("next", "--trailer", "Co-Authored-By: A <a@example.com>")
+        self.assertIn("2 subagents at the same time", out)
+        self.assertIn("ak-implementer · model haiku", out)
+        self.assertRegex(out, r"plan\.py step 2`")
+        self.assertNotIn("Step 3", out)
+        self.assertEqual(self.running(), [1, 2])
+        self.assertIn("WAVE 1", self.wv("next"), "asking again prints the same wave")
+        self.put("a.txt")
+        self.put("b.txt")
+        out = self.wv("done")
+        self.assertIn("WAVE 2 · 1 subagent ·", out)
+        self.assertEqual(self.log(), ["feat: make part 1", "fix(b): add part two"], "one commit per step, Commit: is used as written")
+        self.assertEqual(git(self.repo, "show", "--format=", "--name-only", "HEAD").split(), ["b.txt"])
+        self.put("c.txt")
+        self.assertIn("full vf passed", self.wv("done"))
+        self.assertIn("Co-Authored-By: A", git(self.repo, "log", "-1", "--format=%b"), "the trailer lasts for the whole run")
+        self.assertEqual(self.running(), [])
+        self.assertIn("3 files", self.wv("review"))
+        review = (self.repo / ".agentkit/state/review.md").read_text(encoding="utf-8")
+        self.assertIn("### Step 3", review)
+        self.assertIn("+++ b/c.txt", review)
+        out = self.wv("finish")
+        self.assertIn("DONE demo", out)
+        self.assertFalse((self.repo / ".agentkit/state/run.json").exists())
+
+    def test_linear_plan_runs_one_step_at_a_time(self):
+        self.start(plan(step(1, "a.txt (new)"), step(2, "b.txt (new)"), step(3, "c.txt (new)")))
+        self.assertIn("3 steps in 3 waves", self.wv("show"))
+        self.wv("next")
+        self.assertEqual(self.running(), [1])
+
+    def test_max_parallel(self):
+        self.start(plan(*(step(i, f"f{i}.txt (new)", "none") for i in range(1, 6))), cfg={"waves": {"max_parallel": 2}})
+        self.assertIn("5 steps in 3 waves", self.wv("show"))
+
+    def test_affected_tests_between_waves_and_a_full_run_when_there_are_none(self):
+        cfg = {"verify": {**CONFIG["verify"], "tests": f'"{Path(sys.executable).as_posix()}" -m unittest discover -s tests -t .'}}
+        self.start(plan(step(1, "m.py (new), tests/__init__.py (new), tests/test_m.py (new)"), step(2, "b.txt (new)"), step(3, "c.txt (new)")), cfg=cfg)
+        self.wv("next")
+        self.put("m.py", "X = 1\n")
+        self.put("tests/__init__.py", "")
+        self.put("tests/test_m.py", "import unittest\n\nimport m\n\n\nclass T(unittest.TestCase):\n    def test_m(self):\n        self.assertEqual(m.X, 1)\n")
+        self.assertIn("vf PASS (affected tests)", self.wv("done"))
+        self.put("b.txt")
+        self.assertIn("vf PASS ·", self.wv("done"), "no test covers b.txt: everything ran")
+
+    def test_deleted_file_and_work_the_subagent_committed_itself(self):
+        self.start(plan(step(1, "old.txt", "none"), step(2, "b.txt (new)", "none")))
+        self.wv("next")
+        (self.repo / "old.txt").unlink()
+        self.put("b.txt")
+        git(self.repo, "add", "b.txt")
+        git(self.repo, "commit", "-q", "-m", "feat: by the subagent")
+        self.wv("done")
+        self.assertEqual(self.log(), ["feat: by the subagent", "feat: make part 1"])
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+
+    def test_a_decision_is_committed_with_the_wave(self):
+        self.start(plan(step(1, "a.txt (new)")))
+        self.wv("next")
+        self.put("a.txt")
+        self.put("extra.txt")
+        self.assertIn("Out-of-plan file: extra.txt", self.wv("done", rc=1))
+        self.run_s("../skills/keeping-notes/scripts/notes.py", "decide", "--topic", "scope", "--text", "extra.txt: needed by a.txt")
+        self.wv("done")
+        self.assertEqual(sorted(git(self.repo, "show", "--format=", "--name-only", "HEAD").split()), ["a.txt", "extra.txt", "notes/decisions.md"])
+
+    def test_a_new_step_after_the_review_keeps_the_finished_ones(self):
+        self.start(plan(step(1, "a.txt (new)")))
+        self.wv("next")
+        self.put("a.txt")
+        self.wv("done")
+        self.assertIn("already done: step 1", self.apply(plan(step(1, "a.txt (new)"), step(2, "b.txt (new)"))))
+        self.assertIn("step 2 is not done", self.wv("finish", rc=1))
+        self.assertIn("Step 2", self.wv("next"))
+        self.assertEqual(self.running(), [2])
+
+
+class FailureTests(WaveCase):
+    def test_the_failing_step_is_named_and_three_failures_stop_the_run(self):
+        self.start()
+        self.wv("next")
+        self.put("a.txt")
+        self.put("b.txt")
+        self.put("FAIL", "AssertionError in b.txt line 3\n")
+        out = self.wv("done", rc=1)
+        self.assertIn("AssertionError", out)
+        self.assertIn("Looks like step 2.", out)
+        self.assertIn("SendMessage", out)
+        self.assertEqual((self.log(), self.running()), ([], [1, 2]), "nothing is committed, the wave goes on")
+        self.assertIn("model opus", self.wv("done", rc=1))
+        self.assertIn("tell the user", self.wv("done", rc=1))
+        (self.repo / "FAIL").unlink()
+        self.wv("done")
+        self.assertEqual(len(self.log()), 2)
+
+    def test_a_step_that_changed_nothing_is_not_done(self):
+        self.start()
+        self.wv("next")
+        self.put("a.txt")
+        self.assertIn("step 2 changed none of its files", self.wv("done", rc=1))
+        self.assertEqual(self.log(), [])
+
+    def test_weakened_tests_need_a_reason_that_reaches_the_report(self):
+        self.start(branch=None)
+        self.put("tests/test_x.py", "def test_x():\n    assert 1 == 1\n    assert 2 == 2\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "test: x")
+        git(self.repo, "switch", "-q", "-c", "feat/demo")
+        self.apply(plan(step(1, "tests/test_x.py")))
+        self.wv("next")
+        self.put("tests/test_x.py", "def test_x():\n    assert 1 == 1\n")
+        self.assertIn("nothing is committed", self.wv("done", rc=2))
+        self.assertEqual(self.log(), [])
+        self.wv("done", "--tests-ok", "the plan drops the second case")
+        self.assertRegex(self.run_s("wave.py", "finish")[1], r"TELL THE USER: tests changed \(the plan drops the second case\)|vf does not pass now")
+
+    def test_a_rejected_commit_can_be_repeated(self):
+        self.start()
+        self.wv("next")
+        self.put("a.txt")
+        self.put("b.txt")
+        hook = self.repo / ".git/hooks/pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_bytes(b"#!/bin/sh\necho 'secret found'\nexit 1\n")
+        hook.chmod(0o755)
+        self.assertIn("secret found", self.wv("done", rc=1))
+        self.assertEqual(self.running(), [1, 2])
+        hook.unlink()
+        self.wv("done")
+        self.assertEqual(len(self.log()), 2)
+
+    def test_what_blocks_a_run(self):
+        self.start(branch=None)
+        self.assertIn("protected branch", self.wv("next", rc=1))
+        git(self.repo, "switch", "-q", "-c", "feat/demo")
+        self.assertIn("no applied plan", self.wv("next", rc=1))
+        self.apply(DIAMOND)
+        self.assertIn("no wave is running", self.wv("done", rc=1))
+        self.wv("next")
+        self.assertIn("stopped: step 1, 2", self.wv("stop"))
+        self.assertEqual(self.running(), [])
+
+    def test_finish_lists_what_was_put_off(self):
+        self.start(plan(step(1, "a.txt (new)")))
+        self.wv("next")
+        self.put("a.txt")
+        self.wv("done")
+        entry = {"at": 9999999999, "what": "git push origin main", "grant": "push:main"}
+        self.put(".agentkit/state/deferred.jsonl", json.dumps(entry) + "\n")
+        out = self.wv("finish")
+        self.assertIn("PUT OFF", out)
+        self.assertIn("git push origin main [push:main]", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
