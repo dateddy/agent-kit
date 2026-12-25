@@ -5,7 +5,8 @@
   wave.py next               start the next wave and print the subagents to spawn; prints a running wave again
   wave.py done               every subagent of the wave has reported: format, vf, one commit per step, tick, next wave
        --tests-ok "WHY"      tests were removed or weakened because the plan asks for it; WHY goes into the final report
-  wave.py review             write the plan and the branch's diff to one file for the reviewer
+  wave.py review             write the plan and the branch's diff to one file for the reviewer; the second time only what
+       --all                 changed since the first (--all: everything again)
   wave.py finish             end the run: commits, notes, and what was put off for the user to decide
   wave.py stop               give up the running wave (keeps the files and the ticks)
        --trailer "K: V"      with next or done: a trailer for every commit of this run (e.g. Co-Authored-By)
@@ -42,6 +43,7 @@ IMPLEMENTER, REVIEWER = "ak-implementer", "ak-reviewer"
 MAX_FAIL_LINES = 45
 MAX_ATTEMPTS = 3        # failed checks of one wave before the user has to decide: a loop that does not converge only burns tokens
 MAX_FILE_DIFF = 40_000  # characters of one file's diff in the review file
+MAX_REVIEWS = 2         # review, fix, review the fixes
 MAX_REVIEW = 400_000    # of all files together, about 100k tokens
 SUBJECT_MAX = 72
 REVIEW = Path(".agentkit") / "state" / "review.md"
@@ -303,9 +305,17 @@ def review_base(r: Run) -> str:
 
 def cmd_review(a, r: Run) -> int:
     base = review_base(r)
+    rounds, seen = int(r.state.get("reviews") or 0), str(r.state.get("reviewed") or "")
+    again = bool(seen and not a.all and r.git("merge-base", "--is-ancestor", seen, "HEAD")[0] == 0)
+    if again:
+        if seen == r.head():
+            print("Nothing changed since the last review. Next: wv finish")
+            return OK
+        base = seen
     names = [f for f in ak.git_lines(["diff", "--name-only", base], r.root) if not f.startswith((".agentkit/", ".claude/"))]
     room = MAX_REVIEW
-    parts = [pl.read(r.plan_file).strip(), "", f"# Diff of {r.branch} against {base[:10]}", "",
+    parts = [pl.read(r.plan_file).strip(), "", f"# Diff of {r.branch} against {base[:10]}"
+             + (" (the fixes since the last review: attack these; the rest of the branch was reviewed)" if again else ""), "",
              ak.git(["diff", "--stat=120", base, "--", ".", ":(exclude).agentkit", ":(exclude).claude"], r.root)[1].strip() if names else "(no change)"]
     for f in names:
         text = "" if LOCKS.search(f) else ak.git(["diff", base, "--", f":(literal){f}"], r.root)[1]
@@ -318,10 +328,15 @@ def cmd_review(a, r: Run) -> int:
             room -= len(parts[-1])
     body = "\n".join(parts) + "\n"
     pl.write_state(r.root / REVIEW, body)
+    pl.write(r.root / ".agentkit" / "tmp" / ".gitignore", "*\n")  # where the reviewer puts its scripts
     print(f"{REVIEW.as_posix()}: {len(names)} files, about {len(body) // 4000}k tokens")
     print(f"Spawn: subagent_type {REVIEWER} · description \"Review {r.branch}\" · prompt: Review branch {r.branch}. "
           f"The plan and the whole diff are in {REVIEW.as_posix()}.")
-    print("Real findings: add them to the plan file as one or more steps, pl apply, wv next. No findings: wv finish")
+    r.save(reviews=rounds + 1, reviewed=r.head())
+    if rounds + 1 >= MAX_REVIEWS:
+        print(f"This is review {rounds + 1}, the last one: fix what loses data or gives wrong results, put the rest in the report. Then wv finish")
+    else:
+        print("Findings: add them to the plan file as new steps (the test each one names under Tests:), pl apply, wv next. No findings: wv finish")
     return OK
 
 
@@ -378,6 +393,8 @@ def main() -> int:
         s = sp.add_parser(name)
         if name in ("next", "done"):
             s.add_argument("--trailer", action="append", metavar="'K: V'")
+        if name == "review":
+            s.add_argument("--all", action="store_true")
         if name == "done":
             s.add_argument("--tests-ok", metavar="WHY")
     a = ap.parse_args()

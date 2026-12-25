@@ -1057,7 +1057,7 @@ def listed_in_agents(d: Path) -> set:
     return set(re.findall(r"`\w+` ((?:skills/[a-z-]+/)?scripts/\w+\.py)", (d / "AGENTS.md").read_text(encoding="utf-8")))
 
 
-ALL_NOW = {"auto", "keeping-notes", "debugging-systematically"}
+ALL_NOW = {"attack", "auto", "keeping-notes", "debugging-systematically"}
 SHORT_PATHS = {"skills/keeping-notes/scripts/notes.py", "scripts/plan.py", "scripts/wave.py", "scripts/verify.py", "scripts/run.py", "scripts/repomap.py"}
 
 

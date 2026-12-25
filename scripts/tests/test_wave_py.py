@@ -307,6 +307,25 @@ class WaveAttackTests(WaveCase):
         self.start(cfg={"waves": {"max_parallel": "many"}})
         self.assertIn("2 waves", self.wv("show"))
 
+    def test_a_second_review_shows_the_fixes_only(self):
+        self.start(plan(step(1, "a.txt (new)", "none")))
+        self.wv("next")
+        self.put("a.txt")
+        self.wv("done")
+        self.assertIn("add them to the plan file", self.wv("review"))
+        self.assertIn("Nothing changed since the last review", self.wv("review"))
+        self.apply(plan(step(1, "a.txt (new)", "none"), step(2, "fix.txt (new)", "1")))
+        self.wv("next")
+        self.put("fix.txt")
+        self.wv("done")
+        out = self.wv("review")
+        self.assertIn("1 files", out)
+        self.assertIn("the last one", out)
+        text = (self.repo / ".agentkit/state/review.md").read_text(encoding="utf-8")
+        self.assertIn("+++ b/fix.txt", text)
+        self.assertNotIn("+++ b/a.txt", text)
+        self.assertIn("2 files", self.wv("review", "--all"))
+
     def test_the_review_file_has_an_end(self):
         self.start(plan(step(1, "big/", "none")).replace("big/", "big/ (new)"))
         self.wv("next")

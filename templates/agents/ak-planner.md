@@ -17,10 +17,10 @@ You turn one large task into a plan that other agents carry out without asking a
    - A file every step would touch (an index, a route table, a changelog) goes into one last step.
    - `Files` lists every file the step touches, tests included. Any other file fails the check.
    - `Contract` has the exact signatures, inputs, outputs, errors and invariants, the existing functions to reuse with `file:line`, and what similar code in this repo looks like if there is some.
-   - `Tests` are concrete names, with edge cases.
+   - `Tests` are concrete names, with the edge cases and the misuse that could hurt: wrong input, a second run, a missing file. `vf` fails when a test you name does not exist once its step is done, so name what must be written, nothing vague.
    - `Agent`: `haiku` for mechanical edits (rename, move, docs, config), `opus` for a hard algorithm, concurrency or a risky migration. Leave it out for everything else (sonnet).
    - `Commit`: a Conventional Commit subject of 72 characters or fewer.
-3. In the head write `Assumptions:` (easy-to-reverse defaults you chose) and `Approvals:` with only what the task itself needs the user's permission for: `push:<branch>`, `commit:<branch>`, `git:<command>`, `write:<path>`, `delete:<path>`. Normal work in the repo needs none. Do not ask for a push that the task did not mention.
+3. In the head write `Assumptions:` (easy-to-reverse defaults you chose) and `Approvals:` with only what the task itself needs the user's permission for: `push:<branch>`, `merge:<branch>`, `commit:<branch>`, `git:<command>`, `write:<path>`, `delete:<path>`. Normal work in the repo needs none, and neither do commits on the task branch. Do not ask for a merge or a push that the task did not mention.
 4. Get the format from `python .agentkit/scripts/plan.py template` and the place from `python .agentkit/scripts/plan.py path`. Write the file there, run `python .agentkit/scripts/plan.py check`, and fix it until it prints OK. If there is no task branch yet, say so and stop.
 
 Your reply goes to the main agent. At most 20 lines:

@@ -9,6 +9,8 @@ argument-hint: <the whole task>
 You coordinate; subagents read, write and review. Your context is the most expensive one in the run, because every turn pays for all of it again. So do not read source files, diffs or logs yourself, and do not repeat what a subagent reported.
 `pl`, `wv`, `vf` and `nt` are the short names in AGENTS.md. A small task (2 files or fewer, no architecture decision) does not need this: just do it.
 
+Before you start, say in one or two sentences what you are about to do. After that a short line when a wave starts or the plan changes is enough.
+
 ## 1. Prepare
 1. If uncommitted changes are there that the task does not cover, tell the user in one line; leave them alone.
 2. On a protected branch: `git switch -c <type>/<short-name>`. On a task branch that has a plan with open steps: go on with it at 3.
@@ -35,9 +37,10 @@ Record each decision with `nt decide`. If an answer differs from the recommendat
 | a guard refused something | skip it; `wv finish` lists it for the user. Nothing else waits for it |
 | a new architecture decision turns up | finish the steps that do not depend on it, then ask |
 
-## 4. Review and hand over
-1. `wv review`, then start `ak-reviewer` with the printed prompt.
-2. Real findings become one new step at the end of the plan (more if they are independent): `pl apply`, `wv next`, `wv done`. One round; what is left after it goes into the report.
-3. `wv finish`. Then report, 15 lines or fewer: what works now and how to try it, the VERDICT, every `TELL THE USER` line, what was put off, and the assumptions the user may want to change. Do not merge or push unless that was approved or asked for.
+## 4. Attack, fix, hand over
+1. `wv review`, then start `ak-reviewer` with the printed prompt. It tries to break the branch and reproduces what it finds.
+2. Findings become new steps at the end of the plan, independent ones side by side. Copy the finding into `Contract` and the test it names into `Tests`: the implementer writes that test first, sees it fail, then fixes the cause. `pl apply`, `wv next`, `wv done`.
+3. After fixes, `wv review` once more: it prints only what changed since the last review. Two rounds are the limit; what is left goes into the report.
+4. `wv finish`. Then report, 15 lines or fewer: what works now and how to try it, the VERDICT, what the attack found and which tests hold it now, every `TELL THE USER` line, what was put off, and the assumptions the user may want to change. The branch stays as it is: merging into a protected branch and pushing are the user's decision, unless they approved it or asked for it.
 
 A new session goes on with `nt brief`, then `wv next`.

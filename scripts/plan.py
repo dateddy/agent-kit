@@ -26,7 +26,7 @@ Plan file format (markdown; other headings and prose are allowed and ignored):
   - Agent: haiku | sonnet | opus                (optional: the model of the subagent that does the step)
   - Commit: feat(scope): subject                (optional: the commit subject wave.py uses)
   Approvals: push:main, write:~/data/**         (optional, in the head: what the user allows in advance; accepting the plan
-                                                 approves push:|commit:<branch>, git:<command>, write:|delete:<path>)
+                                                 approves push:|merge:|commit:<branch>, git:<command>, write:|delete:<path>)
 
 hook, PreToolUse:  a plan with steps that `check` BLOCKs is sent back to Claude (exit 2) before the user is asked to
                    accept it; WARNs are shown to the user. A plan without steps passes only with a `Lite: <reason>` line.
@@ -310,7 +310,7 @@ def check_text(text: str, r: Path) -> tuple[list[str], list[str], dict]:
     for item in re.split(r",\s*|\n", head.get("Approvals", "")):
         if item.strip() and not NO_TESTS.fullmatch(item.strip()) and not grant_re().search(item):
             warns.append(f"Approvals: '{item.strip()[:60]}' is not understood, so nothing is approved by it — "
-                         "use push:<branch>, commit:<branch>, git:<command>, write:<path> or delete:<path>")
+                         "use push:<branch>, merge:<branch>, commit:<branch>, git:<command>, write:<path> or delete:<path>")
     spots = [("goal", plan["goal"]), *head.items()]
     made: set[str] = set()  # files an earlier step creates
     for i, s in enumerate(steps, 1):

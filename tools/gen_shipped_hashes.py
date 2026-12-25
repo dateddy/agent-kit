@@ -26,7 +26,7 @@ OUT = KIT / "tools" / "shipped_hashes.json"
 TAGS = ("kit-v3", "v0.3.0", "v0.3.1", "v0.3.2", "v0.4.0", "v0.5.0")
 SKILLS = ("crafting-prompts", "tracking-experiments", "grilling-designs", "managing-git",
           "writing-plans", "verifying-changes", "economizing-context",
-          "keeping-notes", "debugging-systematically", "auto")  # the last three are still shipped: .claude/skills may hold a copy
+          "keeping-notes", "debugging-systematically", "auto", "attack")  # the last four are still shipped: .claude/skills may hold a copy
 REMOVED_COMMANDS = ("grill.md", "task.md")  # templates/commands/<name> -> .claude/commands/<name>
 REMOVED_SCRIPTS = ("plan-step.sh",)  # scripts/<name> -> .agentkit/scripts/<name>
 
