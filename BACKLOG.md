@@ -10,38 +10,32 @@ comes from a corrected agent mistake also gets a `FAILURES.md` entry naming the 
 - Plan: the scope stage also reads `Tests:` of steps 1..active and FAILs for each name that is not defined in a test file. Dropping a test means changing the plan.
 - Tests: all present → PASS; one missing → FAIL naming it; `Tests: none` → nothing to check; a name in a later step is not required yet.
 
-### Reviewer subagent
-- Gap: nobody compares the diff with the plan before the user reads it.
-- Plan: `templates/agents/reviewer.md` → `.claude/agents/reviewer.md`, tools Read, Grep, Glob only. It reports requirements missing from the diff and planned cases without a real test, never style. It reports; it does not block.
-
 ### Roadmap for 2-3 tasks that depend on each other
 - Gap: a plan covers one branch; nothing holds the order, the interfaces between tasks and the overall "done when".
 - Plan: `pl roadmap` with a committed file (branches and worktrees must see it). The `Base:` line for a branch stacked on an unmerged one shipped in 0.6.0.
 
-## 2b (next release)
+## After 0.7.0
+
+### Measure an auto run
+- Gap: the token savings of `/auto` are reasoned from transcripts of 0.6.0, not measured; `tools/bench` has no task for it.
+- Plan: a bench task with three independent parts and one that joins them; compare main-session tokens, total tokens, time and success with the step-by-step way.
+
+### One work tree per subagent
+- Gap: the steps of a wave share a work tree, so a half-finished file of one step can break the tests another one runs.
+- Plan: `waves.isolation: "worktree"`: a worktree per step (`git worktree add`), merged by `wv done`. Only worth it if real runs show the problem.
+
+## 2b
 
 ### Verify chains: verify may stand alone, be joined with `&&`, or be redirected
-- Gap: the 1b rule blocks `vf | tail` and `vf |& tee`, but `vf || true` and `vf; echo done` also hide a failing verdict.
-- Plan: a verify-chain rule in `guard.py`: verify only alone, after `&&`, or with a redirect; block `vf || …`, `vf; …`, `vf | …`.
+- Gap: the guard blocks `vf | head` and `vf | tail && …`, but `vf || true` and `vf; echo done` also hide a failing verdict.
+- Plan: a verify-chain rule in `guard.py`: verify only alone, after `&&`, or with a redirect; block `vf || …` and `vf; …`; `vf | tail` at the end of a line stays allowed (0.7.0).
 - Tests: a table in `test_guard_py.py`; `fp_sweep` stays at BLOCK=0 ASK=0.
 
 ### `GIT_CONFIG_*` and `--config-env` for `core.hooksPath`
 - Gap: `guard.py` blocks `git -c core.hooksPath=…` and `git config … core.hooksPath`, but `GIT_CONFIG_COUNT/KEY_n/VALUE_n` and `--config-env=core.hooksPath=VAR` redirect the hooks too.
 - Plan: block both forms in `guard_hooks_bypass` (env prefixes are already tracked).
 
-### Log every guard ask/block decision
-- Gap: nobody can measure false-positive asks and blocks in real use.
-- Plan: `guard.py` appends each ask/block decision (rule, command, branch, time) to `.agentkit/logs/guard.jsonl` (gitignored), with a `guards.log` switch.
-- Tests: a decision is logged once; allow decisions are not; the file is created under `.agentkit/logs/`.
-
 Also for 2b (from the slim-down plan): the tiered verify engine and hooks, an `rmap` cache, `REPO_MAP`; a gate in `pl check` for `Done when` and decision ids (step 3); bench tasks T6 and T7.
-
-## Step 3 (the `pl check` / `pl apply` gate)
-
-### `pl apply` keeps the ticks of steps that did not change
-- Gap: `pl apply` calls `nt task --reset-plan`, so every step is unticked again, even the ones whose plan text did not change. Splitting one step of the 2b plan into 5a and 5b renumbered the steps after it, and `pl apply` reset 2/8 to 0/9; steps 1 and 2, both finished and committed with their title and Contract untouched, had to be re-ticked by hand with `nt task --check 1 --check 2` (the log line "plan replaced (2/8 done of old plan)" is all that records it). That re-tick is a tick without a check, the failure FAILURES.md 2026-11-11 describes.
-- Plan: `pl apply` stores a hash of each step's body (title, Files, Contract, Tests, Out of scope, Verify) next to its checklist line in the task note. On a re-apply, a step keeps its tick when a step with the same hash existed in the old plan and was ticked there, whatever its number; a step whose title or any field changed, and every step with no match, is unticked. The output lists which ticks were kept and which were dropped and why. The `nt task --check` verify gate (2b step 4) still applies to every new tick, and `pl apply` never creates one.
-- Tests: re-apply an unchanged plan keeps every tick; edit one Contract and only that step is unticked; renumber by inserting a step and the ticked steps below keep their ticks at their new numbers; split one ticked step into two and neither half is ticked (the 2b case: steps 1-2 kept, old step 5 split into 5a and 5b unticked); `pl apply` still logs the old progress.
 
 ## v0.4
 

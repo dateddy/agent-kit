@@ -1,6 +1,6 @@
 # agent-kit
 
-Rules, scripts and hooks for working on a repo with a coding agent: the agent plans first, `vf` checks the work, and guards stop dangerous commands. Full support for Claude Code; other agents get `AGENTS.md`, the scripts and the git hooks.
+Rules, scripts and hooks for working on a repo with a coding agent. You give it one large task (`/auto`); it plans, asks you once, lets subagents do the steps in parallel or in order, and checks every result. Guards stop dangerous commands. Full support for Claude Code; other agents get `AGENTS.md`, the scripts and the git hooks.
 
 - [1. Requirements](#1-requirements)
 - [2. Install](#2-install)
@@ -76,12 +76,12 @@ git commit -m "chore: add agent-kit"
 
 | Flag | Effect |
 |---|---|
-| *(none)* | Scripts, the two skills, `AGENTS.md`, `CLAUDE.md`, `.agentkit.json`, `notes/` |
-| `--guards` | Also the guards: Claude Code hooks that check commands, file writes, plans and finished work, and a `pre-push` git hook |
+| *(none)* | Scripts, the three skills, the subagents of `/auto`, `AGENTS.md`, `CLAUDE.md`, `.agentkit.json`, `notes/` |
+| `--guards` | Also the guards: Claude Code hooks that check commands, file writes, plans and finished work, and a `pre-push` git hook. Sets two token limits in the same settings file, if you have not set them |
 | `--git-hooks` | Also `pre-commit` (secrets, large files) and `commit-msg` (Conventional Commits). They work with every agent and with none |
 | `--team` | Write the Claude Code settings to `.claude/settings.json`, which you commit, instead of your own `.claude/settings.local.json` |
 | `--hooks` | Also print the task summary (`nt brief`) at the start of every Claude Code session |
-| `--force` | Replace a skill in `.claude/skills/` that you edited |
+| `--force` | Replace a skill in `.claude/skills/` or a subagent in `.claude/agents/` that you edited |
 | `--user` | Only the skills, into `~/.claude/skills`, for all projects |
 | `--uninstall-git-hooks` | Remove the kit's git hooks, `pre-push` included |
 
@@ -93,7 +93,8 @@ git commit -m "chore: add agent-kit"
 |---|---|---|
 | `.agentkit/scripts/`, `.agentkit/skills/` | The kit itself. Do not edit; an upgrade replaces it | Yes |
 | `.claude/skills/` | Links to the skills (copies on Windows) | Yes |
-| `.claude/settings.local.json` | Hooks and plugin setting; `settings.json` with `--team` | No; yes with `--team` |
+| `.claude/agents/ak-*.md` | The subagents of `/auto`: planner, implementer, reviewer. Change `model:` here to use another one | Yes |
+| `.claude/settings.local.json` | Hooks, token limits and plugin setting; `settings.json` with `--team` | No; yes with `--team` |
 | `AGENTS.md`, `CLAUDE.md` | The rules the agent reads. Write your own below the `Project-specific rules` marker of `AGENTS.md` | Yes |
 | `.agentkit.json` | Configuration | Yes |
 | `notes/decisions.md`, `notes/knowledge.md`, `FAILURES.md` | Decisions, facts about the repo, corrected mistakes | Yes |
@@ -157,12 +158,29 @@ Settings are in `.agentkit.json`. Every key is optional, and the defaults suit a
 | `git.scopes`, `git.strict_scopes` | `[]`, `false` | Allowed scopes of commit messages |
 | `verify.fail_under` | `90` | Minimum test coverage (%) of the changed lines |
 | `guards.destructive` | `ask` | `ask`, `block` or `allow` for commands that lose work |
+| `waves.max_parallel` | `4` | How many subagents of `/auto` work at the same time |
 | `fs.allow_write` | temp folders | Folders outside the repo the agent may write to |
 | `notes.base_branch` | detected | The branch that work is compared with |
 
 All keys: [reference](docs/reference.md#configuration).
 
 ## 5. Use
+
+### A large task: `/auto`
+
+```
+/auto Add full-text search to the notes API: index, endpoint, CLI command, docs. Done when `notes search foo` works.
+```
+
+1. A planner (Opus) reads the repo and writes a plan with steps that need no further questions.
+2. You are asked **once**, at the start: decisions only you can make, and permissions the task needs (such as a push to `main`). If there is nothing to ask, it goes on.
+3. Subagents do the steps. Independent steps run at the same time, dependent ones in order. After each wave the scripts run the checks and make one commit per step.
+4. A reviewer compares the whole branch with the plan; real defects are fixed.
+5. You get a short report: what works, the `VERDICT`, what was put off for you to decide. Nothing is merged or pushed unless you allowed it.
+
+The main session only coordinates, so `/model sonnet` is enough for it. Start a large task in a fresh session (`/clear`): the shorter the main chat, the cheaper every turn. After an interruption type `continue`.
+
+### Step by step, with you in between
 
 1. Switch to plan mode (`Shift+Tab`) and describe the task: what you want, what must not change, and when it is done.
 2. Read the plan and accept it. A plan with missing fields or wrong paths goes back to the agent before you see it.
@@ -171,6 +189,7 @@ All keys: [reference](docs/reference.md#configuration).
 
 - Start a message with `?` for a question: the agent reads and answers, and changes nothing.
 - In a new chat type `continue`: the agent picks the task up from its notes.
+- `python .agentkit/scripts/guard.py stats` lists what the guards asked and blocked so far. A question that keeps coming back can be answered in `.agentkit.json`, for example with `fs.allow_write`.
 - When Claude Code shows a permission prompt from a guard, the command could lose work or leaves the repo. Approve it only if you asked for it.
 
 ## 6. Upgrade
@@ -183,12 +202,13 @@ git switch -c chore/agent-kit-upgrade
 python ../agent-kit/tools/install.py . --guards --git-hooks
 ```
 
-Use the flags of the first installation, then commit. Your notes, settings and own rules stay. Restart Claude Code afterwards.
+Use the flags of the first installation, then commit. Your notes, settings and own rules stay. Restart Claude Code afterwards: it loads hooks and subagents only at the start.
 
 | The installer prints | Do this |
 |---|---|
 | `WARN keep …: modified since it was shipped` | You edited this file, so it was left alone. Keep it, or delete it if you no longer need it |
 | `WARN keep …: your project rules … still use it` | Your part of `AGENTS.md` names a skill the kit no longer ships. Nothing to do while you use it |
+| `WARN keep .claude/agents/…: it differs …` | You edited this subagent, so it was left alone. `--force` replaces it |
 | `NOTE CLAUDE.md still mentions …` | Remove the old command from `CLAUDE.md`; compare with `templates/CLAUDE.md` of the kit |
 
 - Exit code 2 means there was a `WARN`; the installation itself is complete.
@@ -201,7 +221,7 @@ Use the flags of the first installation, then commit. Your notes, settings and o
 python ../agent-kit/tools/install.py . --uninstall-git-hooks
 ```
 
-Then delete the `hooks` entries that call `.agentkit/scripts/` from `.claude/settings.local.json` (`settings.json` with `--team`), and after that the folder `.agentkit/`, `.claude/skills/keeping-notes`, `.claude/skills/debugging-systematically` and `.agentkit.json`. In this order: a hook whose script is gone fails on every command. `AGENTS.md`, `CLAUDE.md`, `FAILURES.md` and `notes/` are yours to keep or delete.
+Then delete the `hooks` entries that call `.agentkit/scripts/` from `.claude/settings.local.json` (`settings.json` with `--team`), and after that the folder `.agentkit/`, `.claude/agents/ak-*.md`, `.claude/skills/auto`, `.claude/skills/keeping-notes`, `.claude/skills/debugging-systematically` and `.agentkit.json`. In this order: a hook whose script is gone fails on every command. `AGENTS.md`, `CLAUDE.md`, `FAILURES.md` and `notes/` are yours to keep or delete.
 
 ## 8. Troubleshooting
 
@@ -213,6 +233,9 @@ Then delete the `hooks` entries that call `.agentkit/scripts/` from `.claude/set
 | `VERDICT: NOTHING VERIFIED` | No check could run. `verify.py --detect` shows why; set `verify.tests` and `verify.lint` |
 | `No test imports: src/x.py` | No test touches this file, so its lines count as uncovered. Add a test |
 | `Out-of-plan file: …` | The change is not in the plan. Add the file to the plan, or log the reason with the command printed below the list |
+| `/auto` or `ak-planner` is not found | Restart Claude Code; check that `.claude/skills/auto` and `.claude/agents/ak-planner.md` exist |
+| `BLOCK (not approved in advance)` | A subagent wanted something only you may allow. It was refused and is listed at the end of the run |
+| Command output is cut to a short preview | `bashOutputMaxChars` in `.claude/settings.local.json`; the full text is in the file the preview names. Raise the number if you like |
 | Plan mode keeps sending the plan back | The message lists what is missing. For a small change ask for a `Lite: <reason>` line |
 | A commit is rejected | Read the `BLOCK:` or `ERROR:` line, fix the cause and commit again. Do not use `--no-verify` |
 | A commit fails with `run install.py again` | Run the installer with `--git-hooks` |

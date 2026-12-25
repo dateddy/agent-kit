@@ -3,6 +3,31 @@
 Notable changes to agent-kit, newest first. Versions follow semver 0.x (`VERSION`); the section before 0.3 predates versioning.
 Links point at the section that documents the feature ([README.md](README.md) or [docs/reference.md](docs/reference.md)).
 
+## 0.7.0
+
+One request for a large task, one round of questions, then the work runs by itself: [auto runs](docs/reference.md#auto-runs). The guards and the Stop hook interrupt much less, and the main session carries much less text.
+
+**Added**
+- `/auto <large task>` (skill `auto`) and three subagents, `ak-planner`, `ak-implementer` and `ak-reviewer`, in `.claude/agents/`. The installer keeps a subagent you edited (WARN; `--force` replaces it).
+- `scripts/wave.py` (`wv`): runs the steps of a plan in waves. Independent steps go at the same time, dependent ones in order; each wave is checked, committed one commit per step, and ticked. After three failed checks of a wave the user is asked.
+- Plan fields `Needs:`, `Agent:`, `Commit:` (per step), `Assumptions:` and `Approvals:` (head). Plans without them work as before.
+- Approvals in advance: accepting a plan with `Approvals: push:main`, or picking an option under the question header `Approvals`, lets the guards pass that action for this session.
+- `guard.py stats` and `.agentkit/logs/guard.jsonl`: what the guards asked and blocked.
+- `--guards` sets `bashOutputMaxChars` (12000) and `autoCompactWindow` (200000) in the Claude Code settings file when neither you nor the project has set them.
+- Config: `waves.max_parallel`, `waves.check`, `guards.subagent_ask`.
+
+**Changed**
+- Guard: it follows shell variables, `$TEMP`, `$(mktemp)`, `for` loops and heredocs instead of asking about each. Writing Claude Code's own plans and memory passes. Replaying 2,533 commands of a real project: 218 -> 42 questions, 37 -> 12 blocks; every command that newly passes was looked at.
+- Guard: `vf | tail`, `| tee` and `| cat` at the end of a line pass, because the verdict is the last line. `vf | head`, `vf | grep` and `vf | tail && git commit` are still blocked.
+- Guard: a question raised inside a subagent is refused and listed at the end of the run instead of stopping it (`guards.subagent_ask: "ask"` for the old way).
+- Stop hook: silent while subagents work and when nothing changed since its last PASS; it blocks once per finding; it accepts the files of every step of the plan, not only up to the active one. `vf` on the command line is as strict as before.
+- `pl apply` keeps the tick of a step whose text did not change, also when its number did.
+- The scope check no longer reports Python caches or the kit's own files in `.claude/`.
+- `guard.py` is installed without `--guards` too: `plan.py`, `verify.py` and `wave.py` use it. Without `--guards` no hook calls it.
+- `--user` skips the `auto` skill, which needs a project install.
+
+**Migration:** run `install.py` with your usual flags and restart Claude Code. The rules in `AGENTS.md` are regenerated above the marker; `CLAUDE.md` is yours, so copy the `/auto` line from `templates/CLAUDE.md` if you want it.
+
 ## 0.6.0
 
 Five skills become two. What a script or hook enforces no longer has a skill repeating it; plan mode replaces the planning skill. Always-loaded text (skill descriptions + `AGENTS.md`): about 1450 -> 1420 tokens. The bigger saving is per task: the bodies of `writing-plans` and `verifying-changes` (about 1400 tokens) are no longer loaded.

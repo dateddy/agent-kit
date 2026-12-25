@@ -231,3 +231,15 @@ Why: No debug.jsonl on any branch of the kit while FAILURES.md has 8 entries: th
 ## D-0ba9 · 2026-12-23 · trim-e · refactor/trim-skills
 vf says NOTHING VERIFIED (exit 2) when no lint, typecheck or test command ran; hooks and pre-push do not block on it.
 Why: Kept from the 0.5.0 vf when its engine was removed (D-4b92); a run without checks is not a PASS.
+
+## D-bb90 · 2026-12-25 · auto-run · feat/auto-orchestration
+Large tasks run through skill auto: planner subagent, one round of questions, waves of implementer subagents in one work tree, script-made commits, reviewer. The main session only coordinates.
+Why: In real transcripts 207M of 219M cache-read tokens were the main session re-reading its own context.
+
+## D-4b4b · 2026-12-25 · guard-asks · feat/auto-orchestration
+A guard question inside a subagent is refused and listed at the end; what the user approves up front is not asked. BLOCK rules are never lifted by an approval.
+Why: 89 of 127 real asks were about shell variables; 14 were about something that needed the user.
+
+## D-ada5 · 2026-12-25 · verify-pipe · feat/auto-orchestration
+vf piped into tail, tee or cat at the end of a line is allowed; head, grep and any chain on its exit status stay blocked.
+Why: The verdict is the last line; the original failure was a commit chained on the exit status of tail.
