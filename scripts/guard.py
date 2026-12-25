@@ -508,7 +508,8 @@ _SKIP_WORDS = frozenset(("env", "command", "exec", "nohup", "time", "sudo",
 _WRAPPERS: dict[str, tuple[str, int]] = {
     "sudo": ("ugpCDhrtT", 0), "env": ("uCS", 0), "nohup": ("", 0), "time": ("fo", 0), "exec": ("a", 0), "command": ("", 0),
     "timeout": ("sk", 1), "nice": ("n", 0), "ionice": ("cnp", 0), "stdbuf": ("ioe", 0), "setsid": ("", 0), "watch": ("n", 0),
-    "xargs": ("InPdLsaE", 0), "caffeinate": ("t", 0), "unbuffer": ("", 0), "winpty": ("", 0), "chronic": ("", 0),
+    "xargs": ("InPdLsaE", 0), "caffeinate": ("t", 0), "unbuffer": ("", 0), "winpty": ("", 0), "chronic": ("", 0), "coproc": ("", 0),
+    "busybox": ("", 0),
 }
 _SHELLS = frozenset(("bash", "sh", "zsh", "dash"))
 _SHELL_C_FLAG = re.compile(r"-[A-Za-z].*c", re.S)  # -lc, -ec, ... (plain -c is tested separately)
@@ -597,6 +598,10 @@ class Judge:
             if ps:
                 raw = [self.ps_expand(w) for w in words]
                 self.ps_assign(words, raw)
+                self.follow_verdict(segs, k)
+                m = re.match(r"(?i)\$env:(\w+=.*)", "".join(words), re.S)
+                if m and _HOOKS_OFF_ENV.match(m[1]):
+                    self.hooks_env = m[1]
                 if op == "|" and is_verify_command(ps_command(raw)) and not keeps_verdict(segs[k + 1:]):
                     self.record(guard_verify_pipe())
                 self.check_segment(depth, ps_command(raw), op, [(o, self.ps_expand(t)) for o, t in redirs], ps)
@@ -637,12 +642,12 @@ class Judge:
         if words[:1] == ["set"] and any(re.fullmatch(r"-[a-z]*e[a-z]*", x) for x in words[1:]):
             self.errexit = True
         w = strip_prefix(words)
-        if is_verify_command(w) and words[0] not in ("if", "elif", "while", "until", "!") and not {"--detect", "--help", "--edit"} & set(w):
+        if is_verify_command(w) and words[0] not in ("if", "elif", "while", "until", "!") and not {"--detect", "--help", "-h", "--edit", "--print-migrated-config"} & set(w):
             end = k
             while segs[end][2] in ("|", "|&") and end + 1 < len(segs):
                 end += 1
             self.unjudged = segs[end][2] == "||" or (segs[end][2] in (";", "\n", "&") and not self.errexit)
-        elif self.unjudged and (w[:1] and w[0] in ("exit", "return", "[", "[[", "test") or any("$?" in x or "PIPESTATUS" in x for x in words)):
+        elif self.unjudged and (w[:1] and w[0] in ("exit", "return", "[", "[[", "test") or any(re.search(r"(?i)\$\?|PIPESTATUS|\$LASTEXITCODE", x) for x in words)):
             self.unjudged = False
 
     # ---- variables the command line sets itself
@@ -1016,7 +1021,8 @@ class Judge:
             if b and self.cfg.is_protected(b):
                 self.rule_merge(b, args)
         if sub in ("commit", "push") and self.unjudged:
-            self.record(_block(f"BLOCK: this runs 'git {sub}' whatever the verdict of verify is. Join them with &&: vf && git {sub} …"))
+            self.record(_block(f"BLOCK: this runs 'git {sub}' whatever the verdict of verify is. Join them: "
+                               + (f"vf; if ($?) {{ git {sub} … }}" if ps else f"vf && git {sub} …")))
         if sub == "commit":
             if b and self.cfg.is_protected(b):
                 self.rule_commit(b)

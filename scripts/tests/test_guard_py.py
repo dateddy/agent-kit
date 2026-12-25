@@ -1599,6 +1599,7 @@ class AttackTests(unittest.TestCase):
     def test_a_commit_on_main_behind_a_wrapper(self):
         self.kinds("ask", "timeout 10 git commit -m x", "timeout -k 5 -s KILL 10s git commit -m x", "nice -n 5 git commit -m x", "stdbuf -o0 git commit -m x",
                    "sudo -u me git commit -m x", "setsid git commit -m x", "time -p git commit -m x", "echo m | xargs git commit -m", "env -u A B=1 git commit -m x",
+                   "coproc git commit -m x", "busybox sh -c 'git commit -m x'",
                    "git \\\ncommit -m x", "git \\\r\ncommit -m x", 'bash <<< "git commit -m x"', 'echo "git commit -m x" | bash', "echo 'git commit -m x' | sh -s", branch="main")
         self.kinds("allow", "command -v git commit", "timeout 10 git status", "echo 'git commit -m x' | cat", "bash 'my script.sh'", branch="main")
 
@@ -1648,7 +1649,8 @@ class AttackTests(unittest.TestCase):
         self.kinds("block", "vf; git commit -m x", "vf\ngit commit -m x", "vf || true; git commit -m x", "vf | tail -3; git add a; git commit -m x", "vf; git push",
                    "vf & git commit -m x")
         self.kinds("allow", "vf && git commit -m x", "vf || exit 1; git commit -m x", "set -e\nvf\ngit commit -m x", "if vf; then git commit -m x; fi", "vf; git status",
-                   "vf > log; rc=$?; [ $rc = 0 ] && git commit -m x", "git commit -m x; vf", "vf --detect; git commit -m x")
+                   "vf > log; rc=$?; [ $rc = 0 ] && git commit -m x", "git commit -m x; vf", "vf --detect; git commit -m x",
+                   "vf --print-migrated-config > x.json; git commit -m x")
 
     def test_the_git_hooks_switched_off_by_a_variable(self):
         self.kinds("block", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=x git commit -m x", "git --config-env=core.hooksPath=X commit -m x",
@@ -1661,6 +1663,12 @@ class AttackTests(unittest.TestCase):
         self.kinds("ask", "git ci -m x", "git -c user.name=t ci -m 'a b'", "git twice -m x", branch="main")
         self.kinds("block", "git cnv -m x", "git up origin main")
         self.kinds("allow", "git st", "git ci -m x", "git nothing-like-this")
+
+    def test_the_same_in_powershell(self):
+        self.kinds("block", "vf; git commit -m x", "vf\ngit push", "$env:HUSKY='0'; git commit -m x", "$env:SKIP = 'ruff'; git push", "gc .en*", "git commit --no-verify", ps=True)
+        self.kinds("allow", "vf; if ($?) { git commit -m x }", "vf\nif ($LASTEXITCODE -eq 0) { git commit -m x }", "vf; git status", "$env:HUSKY='1'; git commit -m x", ps=True)
+        self.kinds("ask", "git merge --no-ff feat/x", "git `\ncommit -m x", "& git commit -m x", "iex 'git commit -m x'", branch="main", ps=True)
+        self.kinds("ask", "Remove-Item -Recurse -Force .git", "Set-Content .agentkit.json '{}'", "'x' | Out-File .git/hooks/pre-commit", ps=True)
 
     def test_the_branch_after_switching_back(self):
         self.git("switch", "-q", "feat/x")

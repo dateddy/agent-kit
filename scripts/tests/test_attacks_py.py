@@ -115,6 +115,7 @@ class SecretScanTests(RepoCase):
 
     def test_what_only_looks_like_one(self):
         for text in ('api_key = os.environ["OPENAI_API_KEY"]', 'tokenizer = "bert-base-uncased-v2"', 'API_KEY="your_api_key_here_please"', "max_tokens: 'x'",
+                     'API_KEY = "canary-not-a-real-key-123"',
                      'secret_name = "projects/p/secrets/s"', 'password = getpass("Password for the server: ")', "//registry.npmjs.org/:_authToken=${NPM_TOKEN}"):
             with self.subTest(text=text):
                 self.assertEqual(gitkit.secret_hits(text), [])

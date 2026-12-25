@@ -169,7 +169,7 @@ SECRET_PATTERNS = [
 ]
 # Judged on the matched value only: a getenv()/os.environ call on the same line exempts nothing, since a key passed as
 # its default value is still committed.
-PLACEHOLDER = re.compile(r"(?i)(xxx|your[_-]|example|changeme|<[^>]*>|\$\{)")
+PLACEHOLDER = re.compile(r"(?i)(xxx|your[_-]|example|changeme|dummy|fake|not-a-real|<[^>]*>|\$\{)")
 BAD_FILES = [".env", ".env.*", "*.pem", "*.key", "id_rsa*", "*.p12", "*.pfx", "credentials.json",
              "service-account*.json", "*.sqlite", "*.db", "*.env", "*.jks", "*.keystore"]
 ALLOW_FILES = [".env.example", ".env.sample", ".env.template", "example.env", "sample.env", "template.env"]
