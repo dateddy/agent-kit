@@ -1519,7 +1519,7 @@ def kit_files_stay_out_of_ruff(t: T):
 @scenario("MG11", "an upgrade refreshes a CLAUDE.md nobody edited; an edited one is kept, with a NOTE when it lacks the new commands")
 def claude_md_refresh(t: T):
     new = (KIT / "templates" / "CLAUDE.md").read_text(encoding="utf-8")
-    old = run(["git", "show", "v0.6.0:templates/CLAUDE.md"], KIT)[1]
+    old = run(["git", "show", "v0.5.0:templates/CLAUDE.md"], KIT)[1]
     check("/auto" in new and old and "/auto" not in old, "the test needs two versions of the template")
     for name, text, want, note in (("same", old, new, False), ("crlf", old.replace("\n", "\r\n"), new, False), ("mine", old + "\nMy rule.\n", old + "\nMy rule.\n", True)):
         d = t.repo(f"mg11-{name}")

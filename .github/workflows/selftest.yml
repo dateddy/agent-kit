@@ -66,6 +66,8 @@ jobs:
             esac
           fi
           jq --version
+      - name: Install ruff (one scenario runs it in a project with the kit)
+        run: pip install ruff==0.17.3
       - name: Validate skills
         run: python tools/validate_skills.py
       - name: Selftest
