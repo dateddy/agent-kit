@@ -46,6 +46,33 @@ def git(cwd, *args):
     return p.stdout
 
 
+class ShowTests(unittest.TestCase):
+    """`wv show` before `pl apply`: the planner looks at its waves before anybody has accepted the plan."""
+
+    def run_wave(self, *args, plan_text=None):
+        with tempfile.TemporaryDirectory(prefix="ak-show-") as tmp:
+            git(tmp, "init", "-q", "-b", "feat/demo")
+            if plan_text:
+                tasks = Path(tmp, "notes", "tasks")
+                tasks.mkdir(parents=True)
+                (tasks / "feat--demo.plan.md").write_text(plan_text, encoding="utf-8")
+            p = subprocess.run([sys.executable, str(SCRIPTS / "wave.py"), *args], cwd=tmp, capture_output=True, text=True, encoding="utf-8")
+            return p.returncode, p.stdout, Path(tmp, ".agentkit").exists()
+
+    def test_show_reads_a_plan_that_is_not_applied(self):
+        rc, out, wrote = self.run_wave("show", plan_text=DIAMOND)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("not applied", out)
+        self.assertFalse(wrote)
+
+    def test_next_says_that_only_the_apply_is_missing(self):
+        rc, out, _ = self.run_wave("next", plan_text=DIAMOND)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("pl apply", out)
+        self.assertNotIn("Write it", out)
+        self.assertIn("Write it", self.run_wave("next")[1])
+
+
 class NeedsTests(unittest.TestCase):
     """plan.needs(): the order is taken from Needs: and from shared files."""
 

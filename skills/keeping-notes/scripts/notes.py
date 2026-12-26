@@ -205,7 +205,7 @@ def cmd_init(a, r, cfg, base):
     dec = base / "decisions.md"
     if not dec.exists():
         write(dec, DEC_HEAD)
-    msg = [f"OK: {base.relative_to(r)}/ ready"]
+    msg = [f"OK: {base.relative_to(r).as_posix()}/ ready"]
     if not cfg["commit_tasks"]:
         gi, rule = r / ".gitignore", f"/{base.relative_to(r).as_posix()}/tasks/"
         lines = gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
@@ -257,7 +257,7 @@ def cmd_task(a, r, cfg, base):
     save_note(base, n)
     for w in warns:
         print("WARN:", w)
-    print(f"OK: {task_path(base, b).relative_to(r)}  plan {n.progress()}  next: {n.next or '-'}")
+    print(f"OK: {task_path(base, b).relative_to(r).as_posix()}  plan {n.progress()}  next: {n.next or '-'}")
     return WARN if warns else OK
 
 

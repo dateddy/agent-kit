@@ -347,6 +347,36 @@ def b1d(t: T):
     check("NOTE: dynamic import in x.py:6" in out and "import importlib" not in out, f"text: {out[:300]}")
 
 
+SRC_PACKAGE = {"src/__init__.py": "", "src/parse.py": "X = 1\n", "src/stats.py": "from src.parse import X\n\nY = X\n", "conftest.py": "",
+               "tests/test_stats.py": "import unittest\n\nfrom src.stats import Y\n\n\nclass T(unittest.TestCase):\n    def test_y(self):\n        self.assertEqual(Y, 1)\n"}
+
+
+@scenario("Z5", "zone: src/ that is a package itself (`from src.x import y`) is followed, and vf --affected runs the tests of the importers")
+def zone_src_package(t: T):
+    d = t.repo("z5", files={**SRC_PACKAGE, ".agentkit.json": json.dumps(NO_TOOLS)})
+    for seed in ("src/parse.py", "src.parse", "parse"):
+        _, j, out = zone_json(d, "--zone", seed, "--hops", "1")
+        check([f["path"] for f in j.get("files", [])] == ["src/stats.py"] and j["tests"] == ["tests/test_stats.py"], f"{seed}: {out[:300]}")
+    t.write(d, {"src/parse.py": "X = 2\n"})
+    code, out = kit("vf", "--affected", cwd=d)
+    check(code == 1 and "test_y" in out, f"the change breaks src/stats.py: exit {code}: {out[-400:]}")
+
+
+@scenario("RP1", "paths the agent copies into a shell have forward slashes; two runs in the same second keep both logs")
+def paths_and_logs(t: T):
+    d = t.repo("rp1", files=SRC_PACKAGE)
+    for args in (("rmap", "--symbols", "src\\stats.py" if os.name == "nt" else "src/stats.py"), ("rmap", "--big"), ("run", "--", sys.executable, "-c", "print(1)"),
+                 ("nt", "task", "--goal", "g")):
+        code, out = kit(*args, cwd=d)
+        text = "\n".join(x for x in out.splitlines() if not x.startswith("$ "))
+        check(code == 0 and "\\" not in text, f"{args}: exit {code}: {out[:300]}")
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(6) as ex:
+        outs = list(ex.map(lambda i: kit("run", "--name", "same", "--", sys.executable, "-c", f"print('run {i}')", cwd=d)[1], range(6)))
+    logs = {re.search(r"log: (\S+)", o)[1]: i for i, o in enumerate(outs)}
+    check(len(logs) == 6 and all(f"run {i}" in (d / f).read_text(encoding="utf-8") for f, i in logs.items()), f"logs: {logs}")
+
+
 # ================================================================ B2 affected
 def affected_repo(t: T, name: str) -> Path:
     d = t.repo(name, files={
@@ -1469,6 +1499,19 @@ def migrate_between_releases(t: T):
     code, out = kit("install", str(d), cwd=t.base)
     check(code == 0 and "WARN keep" not in out, f"upgrade exit {code}: {out[-500:]}")
     check(skills_in(d) == ALL_NOW, f"skills: {sorted(skills_in(d))}")
+
+
+@scenario("MG11", "an upgrade refreshes a CLAUDE.md nobody edited; an edited one is kept, with a NOTE when it lacks the new commands")
+def claude_md_refresh(t: T):
+    new = (KIT / "templates" / "CLAUDE.md").read_text(encoding="utf-8")
+    old = run(["git", "show", "v0.6.0:templates/CLAUDE.md"], KIT)[1]
+    check("/auto" in new and old and "/auto" not in old, "the test needs two versions of the template")
+    for name, text, want, note in (("same", old, new, False), ("crlf", old.replace("\n", "\r\n"), new, False), ("mine", old + "\nMy rule.\n", old + "\nMy rule.\n", True)):
+        d = t.repo(f"mg11-{name}")
+        (d / "CLAUDE.md").write_bytes(text.encode("utf-8"))
+        code, out = kit("install", str(d), cwd=t.base)
+        check(code == 0 and (d / "CLAUDE.md").read_bytes().decode("utf-8") == want, f"{name}: exit {code}: CLAUDE.md is not as expected")
+        check(("does not mention /auto" in out) == note, f"{name}: NOTE {'missing' if note else 'without need'}: {out[-500:]}")
 
 
 @scenario("MG6", "a second upgrade run changes nothing")

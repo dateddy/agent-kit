@@ -872,9 +872,10 @@ def main() -> int:
     print(f"copy {copy_scripts(repo, CORE_SCRIPTS)} ({', '.join(CORE_SCRIPTS)})")
     mig = migrate_removed(repo, set(ALL_SKILLS), set())
     try:
-        shipped = json.loads(SHIPPED.read_text(encoding="utf-8"))["skills"]
+        hashes = json.loads(SHIPPED.read_text(encoding="utf-8"))
+        shipped, shipped_templates = hashes["skills"], hashes.get("templates", {})
     except (OSError, ValueError, KeyError):  # migrate_removed has already warned
-        shipped = {}
+        shipped, shipped_templates = {}, {}
     for name in wanted:
         link = repo / ".claude" / "skills" / name
         ours = is_kit_copy(link, canon / name, ALL_SKILLS[name], shipped.get(name, {}))  # before canon is replaced
@@ -908,6 +909,12 @@ def main() -> int:
                 print(f"update {dst} (rules above the marker regenerated for the installed skills)")
         elif name == "AGENTS.md" and "keeping-notes" not in dst.read_text(encoding="utf-8"):
             print(f"WARN {dst} exists — merge the rules from {src} into it by hand")
+        elif name == "CLAUDE.md" and norm_digest(dst) in shipped_templates.get(name, []):
+            if dst.read_bytes().replace(b"\r\n", b"\n") == rendered.encode("utf-8"):
+                print(f"keep {dst}")
+            else:
+                write_raw(dst, rendered)
+                print(f"update {dst} (not edited since it was shipped)")
         elif name == "CLAUDE.md" and "@AGENTS.md" not in dst.read_text(encoding="utf-8"):
             dst.write_text("@AGENTS.md\n\n" + dst.read_text(encoding="utf-8"), encoding="utf-8")
             print(f"update {dst} (prepended @AGENTS.md)")
@@ -915,6 +922,9 @@ def main() -> int:
             print(f"keep {dst}")
 
     claude = (repo / "CLAUDE.md").read_text(encoding="utf-8", errors="replace")
+    if "/auto" not in claude:
+        print(f"NOTE {repo / 'CLAUDE.md'} does not mention /auto and /attack. It is yours, so it was left alone; compare it with "
+              f"{KIT / 'templates' / 'CLAUDE.md'}")
     gone = [m for m in dict.fromkeys(re.findall(r"(?<![\w/.-])/(?:task|grill)\b(?!/)|\b(?:" + "|".join(IN_USE_RE) + r")\b", claude))
             if not (canon / m).is_dir()]
     if gone:

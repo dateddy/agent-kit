@@ -57,7 +57,8 @@ class Stop(Exception):
 class Run:
     """The plan, the task note and the state file of the current branch."""
 
-    def __init__(self) -> None:
+    def __init__(self, applied: bool = True) -> None:
+        """applied=False: a plan that is only written down will do (wv show)."""
         root = ak.repo_root()
         if root is None:
             raise Stop("not inside a git repository")
@@ -69,12 +70,15 @@ class Run:
             raise Stop(f"'{self.branch}' is a protected branch. Create the task branch first: git switch -c feat/short-name")
         tasks = self.cfg.notes_dir() / "tasks"
         self.plan_file, self.note_file = tasks / f"{ak.slug(self.branch)}.plan.md", tasks / f"{ak.slug(self.branch)}.md"
-        if not self.plan_file.is_file() or not self.note_file.is_file():
+        if not self.plan_file.is_file():
             raise Stop(f"no applied plan for '{self.branch}'. Write it to {pl.rel(self.plan_file, root)}, then run pl apply")
+        self.applied = self.note_file.is_file()
+        if applied and not self.applied:
+            raise Stop(f"no applied plan for '{self.branch}': {pl.rel(self.plan_file, root)} is there, run pl apply")
         self.plan = pl.parse(pl.read(self.plan_file))
         self.steps = {s["n"]: s for s in self.plan["steps"]}
         self.needs = pl.needs(self.plan["steps"])
-        self.ticked = pl.ticked_steps(pl.read(self.note_file)) & set(self.steps)
+        self.ticked = pl.ticked_steps(pl.read(self.note_file)) & set(self.steps) if self.applied else set()
         state = pl.load_json(root / guard.RUN_STATE)
         self.state = state if state.get("branch") == self.branch else {"branch": self.branch, "started": int(time.time())}
 
@@ -139,7 +143,7 @@ def step_command(r: Run, n: int) -> str:
 # ---------------------------------------------------------------- show, next
 def cmd_show(a, r: Run) -> int:
     waves = r.waves(set())
-    print(f"{len(r.steps)} steps in {len(waves)} waves: {r.plan['goal'][:90]}")
+    print(f"{len(r.steps)} steps in {len(waves)} waves: {r.plan['goal'][:90]}" + ("" if r.applied else "  (not applied yet: pl check, then pl apply)"))
     for i, w in enumerate(waves, 1):
         print(f"  wave {i}: " + " | ".join(f"[{'x' if n in r.ticked else ' '}] {n}. {r.steps[n]['title'][:50]}" for n in w))
     return OK
@@ -401,7 +405,7 @@ def main() -> int:
             s.add_argument("--tests-ok", metavar="WHY")
     a = ap.parse_args()
     try:
-        return {"show": cmd_show, "next": cmd_next, "done": cmd_done, "review": cmd_review, "finish": cmd_finish, "stop": cmd_stop}[a.cmd](a, Run())
+        return {"show": cmd_show, "next": cmd_next, "done": cmd_done, "review": cmd_review, "finish": cmd_finish, "stop": cmd_stop}[a.cmd](a, Run(applied=a.cmd != "show"))
     except Stop as e:
         print(f"BLOCK: {e}")
         return BLOCK

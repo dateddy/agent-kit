@@ -108,6 +108,24 @@ def missing_for_hooks(t: Trees, ref: str) -> list[str]:
     return [f for f in dict.fromkeys(need) if ak.git(["cat-file", "-e", f"{ref}:{f}"], t.home)[0]]
 
 
+def check_kit_version(t: Trees, path: Path) -> int:
+    """The settings file belongs to the kit of the main checkout. With older scripts under it the new folder has weaker guards."""
+    kit = ".agentkit/scripts"
+    rc, last = ak.git(["log", "-1", "--format=%H", "HEAD", "--", kit], t.home)
+    if rc or not last.strip():
+        return OK
+    if ak.git(["diff", "--quiet", "HEAD", "--", kit], t.home)[0] == 1:
+        print(f"WARN: {t.home.as_posix()} has changes in {kit} that are not committed, so the new folder has an older version of the kit. "
+              "Commit them, then merge that into the branch here")
+        return WARN
+    if ak.git(["merge-base", "--is-ancestor", last.strip(), "HEAD"], path)[0] == 0:
+        return OK
+    here = ak.current_branch(t.home) or last.strip()[:9]
+    print(f"WARN: this folder has an older version of the kit than {t.home.as_posix()}, so its guards let more through. "
+          f"Run there: git merge {here}  (or merge {here} into the base branch and start again)")
+    return WARN
+
+
 def bring_settings(t: Trees, path: Path) -> int:
     """Copy the uncommitted settings file; one that is there already is kept."""
     mine, theirs = read(t.home / LOCAL), read(path / LOCAL)
@@ -178,7 +196,7 @@ def cmd_new(a) -> int:
         if rc:
             raise Stop(f"git worktree add failed:\n{out}")
         print(f"OK: {branch}, starting from {ref} ({commit_of(path, 'HEAD')[:9]})")
-    code = max(bring_settings(t, path), check_git_hooks(t, path))
+    code = max(bring_settings(t, path), check_kit_version(t, path), check_git_hooks(t, path))
     behind = guard.worktree_losses(str(t.home))
     if behind and not tree:
         print(f"not there, because git does not have it: {', '.join(behind[:8])}{f' and {len(behind) - 8} more' if len(behind) > 8 else ''}")
@@ -189,11 +207,13 @@ def cmd_new(a) -> int:
 
 # ---------------------------------------------------------------- done
 def merged_into(t: Trees, branch: str) -> str:
-    """The base branch, here or on the remote, that has every commit of branch."""
+    """The base branch or a protected one, here or on the remote, that has every commit of branch."""
     base = re.sub("^origin/", "", t.cfg.base_ref())
     if not base:
         raise Stop("no base branch found. Set notes.base_branch in .agentkit.json")
-    for ref in (f"refs/heads/{base}", f"refs/remotes/origin/{base}"):
+    known = ak.git_lines(["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes/origin"], t.home)
+    others = [r for r in known if t.cfg.is_protected(re.sub("^refs/(heads|remotes/origin)/", "", r))]
+    for ref in (f"refs/heads/{base}", f"refs/remotes/origin/{base}", *others):
         if commit_of(t.home, ref) and ak.git(["merge-base", "--is-ancestor", f"refs/heads/{branch}", ref], t.home)[0] == 0:
             return re.sub("^refs/(heads|remotes)/", "", ref)
     raise Stop(f"'{branch}' is not merged into {base}, so nothing was removed. Merging is the user's decision: git merge --no-ff {branch}. "

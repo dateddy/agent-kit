@@ -123,6 +123,31 @@ class NewTests(WorktreeCase):
         self.assertNotIn("feat/search", self.branches())
         self.wt("new", "feat/search", "--from", "chore/kit")
 
+    def upgrade(self):
+        """main has the kit; a newer one is on a branch that is not merged yet."""
+        git(self.repo, "switch", "-q", "-c", "chore/kit-upgrade")
+        self.put(".agentkit/scripts/guard.py", "# newer\n")
+        self.commit("chore: upgrade the kit")
+
+    def test_a_base_with_an_older_kit_gets_a_warning(self):
+        self.upgrade()
+        out = self.wt("new", "feat/search", want=2)
+        self.assertIn("older version of the kit", out)
+        self.assertIn("chore/kit-upgrade", out)
+        self.wt("new", "feat/search", want=2)
+        self.wt("new", "feat/on-top", "--from", "chore/kit-upgrade")
+
+    def test_a_base_with_a_newer_kit_gets_none(self):
+        self.upgrade()
+        git(self.repo, "switch", "-q", "main")
+        git(self.repo, "merge", "-q", "--no-ff", "chore/kit-upgrade", "-m", "Merge branch 'chore/kit-upgrade'")
+        git(self.repo, "switch", "-q", "-c", "feat/old-task", "main~1")
+        self.wt("new", "feat/search")
+
+    def test_an_upgrade_that_is_not_committed_gets_a_warning(self):
+        self.put(".agentkit/scripts/guard.py", (SCRIPTS / "guard.py").read_text(encoding="utf-8") + "# newer\n")
+        self.assertIn("not committed", self.wt("new", "feat/search", want=2))
+
     def test_team_settings_that_are_not_committed_are_refused(self):
         (self.repo / ".claude/settings.local.json").unlink()
         self.put(".claude/settings.json", SETTINGS)
@@ -258,6 +283,13 @@ class DoneTests(WorktreeCase):
         git(self.repo, "update-ref", "refs/remotes/origin/main", "feat/search")
         self.wt("done", "feat/search")
         self.assertFalse(self.tree.exists())
+
+    def test_a_merge_into_another_protected_branch_counts(self):
+        """origin/HEAD can name a task branch: the remote was cloned from a folder that was on it."""
+        git(self.repo, "update-ref", "refs/remotes/origin/chore/x", "main")
+        git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/chore/x")
+        self.work()
+        self.assertIn("merged into main", self.wt("done", "feat/search"))
 
     def test_uncommitted_work_stays(self):
         self.work()

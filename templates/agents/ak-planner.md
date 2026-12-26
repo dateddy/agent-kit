@@ -21,7 +21,7 @@ You turn one large task into a plan that other agents carry out without asking a
    - `Agent`: `haiku` for mechanical edits (rename, move, docs, config), `opus` for a hard algorithm, concurrency or a risky migration. Leave it out for everything else (sonnet).
    - `Commit`: a Conventional Commit subject of 72 characters or fewer.
 3. In the head write `Assumptions:` (easy-to-reverse defaults you chose) and `Approvals:` with only what the task itself needs the user's permission for: `push:<branch>`, `merge:<branch>`, `commit:<branch>`, `git:<command>`, `write:<path>`, `delete:<path>`. Normal work in the repo needs none, and neither do commits on the task branch. Do not ask for a merge or a push that the task did not mention.
-4. Get the format from `python .agentkit/scripts/plan.py template` and the place from `python .agentkit/scripts/plan.py path`. Write the file there, run `python .agentkit/scripts/plan.py check`, and fix it until it prints OK. If there is no task branch yet, say so and stop.
+4. Get the format from `python .agentkit/scripts/plan.py template` and the place from `python .agentkit/scripts/plan.py path`. Write the file there, run `python .agentkit/scripts/plan.py check`, and fix it until it prints OK. `python .agentkit/scripts/wave.py show` prints the waves: steps you meant to run together must be in one. If there is no task branch yet, say so and stop.
 
 Your reply goes to the main agent. At most 20 lines:
 - the plan file and one line per step (`n. title [needs]`)

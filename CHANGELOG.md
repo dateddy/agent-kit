@@ -30,6 +30,10 @@ The kit was attacked on purpose, by its own new procedure: suspected holes were 
 - An option such as `push:main - no` under the header `Approvals` recorded an approval.
 - `./a.py` and `a.py` counted as two files, so two subagents could get the same one. A plan changed during a wave kept the old steps running.
 - A crash of the guard let the command through; now it asks. A config with a BOM or a block of the wrong type no longer switches settings off or stops `nt` and the git hooks.
+- `rmap --zone` did not see `from src.x import y` when `src/` is a package itself, so `vf --affected` left out the tests of the importers and could pass on a change that breaks them.
+- `rmap`, `run` and `nt` print paths with forward slashes on Windows: Git Bash drops the backslashes of a pasted path. Two `run`s in the same second no longer write one log.
+- An upgrade refreshes a `CLAUDE.md` nobody edited, and says so when an edited one lacks the new commands.
+- `wv show` works before `pl apply`.
 - Text with line breaks could forge an entry in `decisions.md` or tick a step. `nt` writes LF on Windows.
 
 **Migration:** run `install.py` with your usual flags and restart Claude Code. Two things may stop you that did not before: a plan whose `Tests:` name tests nobody wrote, and a commit with a key in `notes/`.

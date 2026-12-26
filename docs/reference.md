@@ -100,7 +100,7 @@ Other headings and prose may surround the contract; only the fields are checked.
 
 | Command | Does |
 |---|---|
-| `wv show` | Prints the waves |
+| `wv show` | Prints the waves, also of a plan that is not applied yet |
 | `wv next` | Starts the next wave and prints the subagents to start, each with its prompt. Prints a running wave again. BLOCKs on a protected branch |
 | `wv done` | Formats the changed Python files, runs `vf --affected` (the full `vf` for the last wave, or when no test covers the change), makes one commit per step, ticks the steps, starts the next wave |
 | `wv done --tests-ok "why"` | The same after `PASS WITH TEST CHANGES`, when the plan asks for the change. The reason and the list go into the final report |
@@ -125,7 +125,7 @@ A question that comes up in a subagent anyway would stop the run until you answe
 | `wt new <branch>` | Makes `../<repo>-<name>` on a new branch from the base branch (`--from <ref>`: another start, `--path <dir>`: another folder), or on the branch if it exists, here or on `origin`. Copies the uncommitted settings file from the main checkout and names what git left behind (`.env`, data, uncommitted work). Run again, it only adds the settings if they are missing |
 | `wt done <branch>` | After the merge, from the main checkout: copies the task notes there, then deletes the folder and the local branch |
 
-`wt new` BLOCKs when the start does not contain the scripts the hooks call, for example because the branch with the kit is not merged yet. `wt done` BLOCKs when the branch has a commit that is not in the base branch (local or on `origin`), when something is not committed, when the worktree is locked, and on Windows when a program has the folder open. It WARNs, and removes nothing, when ignored files are only there; caches and folders such as `.venv` and `node_modules` do not count. A branch merged as a squash looks unmerged to git: delete that one yourself.
+`wt new` WARNs when the new folder has an older version of the kit than the main checkout, and names the branch to merge. It BLOCKs when the start does not contain the scripts the hooks call, for example because the branch with the kit is not merged yet. `wt done` BLOCKs when the branch has a commit that is in neither the base branch nor a protected one (local or on `origin`), when something is not committed, when the worktree is locked, and on Windows when a program has the folder open. It WARNs, and removes nothing, when ignored files are only there; caches and folders such as `.venv` and `node_modules` do not count. A branch merged as a squash looks unmerged to git: delete that one yourself.
 
 Open the new folder as a project of its own; a session started in the main checkout keeps using the settings there. The subagents of one `/auto` run share its folder.
 
