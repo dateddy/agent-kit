@@ -1344,8 +1344,10 @@ def guard_destructive(cfg: Config, sub: str, args: list[str], cwd: Optional[str]
         why = "discards changes in the working tree"
     elif sub == "rm" and fl & {"-f", "--force"} and "--cached" not in fl and operands and modified(operands):
         why = "deletes files with changes that are not committed"
-    elif sub == "worktree" and operands[:1] == ["remove"] and fl & {"-f", "--force"} and len(operands) > 1 and modified([], os.path.join(cwd or ".", operands[1])):
-        why = "deletes a work tree with changes that are not committed"
+    elif sub == "worktree" and operands[:1] == ["remove"] and len(operands) > 1:
+        lost = worktree_losses(resolve_path(operands[1], os.path.abspath(cwd or ".")))
+        if lost:
+            why = f"deletes files that only this work tree has: {', '.join(lost[:4])}"
     elif sub == "restore" and (not fl & {"--staged", "-S"} or fl & {"--worktree", "-W"}):
         why = "overwrites files in the working tree"
     elif sub == "push" and (fl & {"--delete", "-d"} or any(s.startswith(":") for s in _push_parse(args)[1])):
@@ -1807,9 +1809,10 @@ def holds(folder: str, names: list[str]) -> bool:
     return False
 
 
-def unrecoverable(path: str, whole: bool = True) -> list[str]:
+def unrecoverable(path: str, whole: bool = True, each: bool = False) -> list[str]:
     """What git could not restore if `path` (absolute, existing, in a repository) were deleted: ignored, untracked and modified files.
-    whole=False: files in it go, the directory itself (and a .git in it) stays."""
+    whole=False: files in it go, the directory itself (and a .git in it) stays. each=True: names what an ignore rule matches, where git
+    otherwise names a parent directory when it holds nothing else."""
     def regenerable(p: str) -> bool:
         return any(fnmatch.fnmatchcase(part, pat) for part in p.strip("/").split("/") for pat in _REGENERABLE)
 
@@ -1820,7 +1823,8 @@ def unrecoverable(path: str, whole: bool = True) -> list[str]:
     rc, top = git(["rev-parse", "--show-toplevel"], cwd=cwd)
     if rc != 0 or regenerable(path[len(resolve_path(top, cwd)):]):
         return []
-    _, out = git(["status", "--porcelain", "-z", "--ignored", "--untracked-files=normal", "--", "." if is_dir else os.path.basename(path)], cwd=cwd)
+    how = ["--ignored=matching", "--untracked-files=all"] if each else ["--ignored", "--untracked-files=normal"]
+    _, out = git(["status", "--porcelain", "-z", *how, "--", "." if is_dir else os.path.basename(path)], cwd=cwd)
     found = []
     entries = iter(out.split("\0"))
     for e in entries:
@@ -1831,6 +1835,19 @@ def unrecoverable(path: str, whole: bool = True) -> list[str]:
             continue
         found.append(f"{name} ({'ignored by git' if code == '!!' else 'not committed'})")
     return found
+
+
+# in a worktree, but no loss with it: the kit's own state, and settings copied from the main checkout
+_KIT_STATE = (".agentkit/state", ".agentkit/logs", ".agentkit/cache", ".agentkit/tmp", ".agentkit/coverage.xml", ".claude/settings.local.json")
+
+
+def worktree_losses(top: str) -> list[str]:
+    """What deleting the worktree `top` would lose for good, ignored files included: `git worktree remove` does not mention those."""
+    if not os.path.isdir(top):
+        return []
+    notes = str(Config.from_file(os.path.join(top, ".agentkit.json")).cfg("notes.dir", "notes")).strip("/\\") or "notes"
+    ours = (*_KIT_STATE, f"{notes}/tasks")
+    return [x for x in unrecoverable(top, whole=False, each=True) if not any((x.rsplit(" (", 1)[0].rstrip("/") + "/").startswith(o + "/") for o in ours)]
 
 
 def resolve_pattern(pat: str, base: str) -> str:

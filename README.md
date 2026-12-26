@@ -180,6 +180,24 @@ All keys: [reference](docs/reference.md#configuration).
 
 The main session only coordinates, so `/model sonnet` is enough for it. Start a large task in a fresh session (`/clear`): the shorter the main chat, the cheaper every turn. After an interruption type `continue`.
 
+### Several tasks at the same time
+
+Give each task a folder and a branch of its own, with one Claude Code window per folder:
+
+```bash
+python .agentkit/scripts/worktree.py new feat/search
+```
+
+1. The command makes `../your-project-search` with the hooks in it, and prints how to open it. Do not use `git worktree add` by itself: the guards would be off there.
+2. Work there as usual, for example with `/auto`.
+3. Merge when you are satisfied, then clean up from the main folder. It refuses as long as anything would be lost:
+
+```bash
+python .agentkit/scripts/worktree.py done feat/search
+```
+
+Files git ignores (`.env`, data, `.venv`) are not in the new folder; copy or create what the task needs. For a single task an ordinary branch is enough.
+
 ### Step by step, with you in between
 
 1. Switch to plan mode (`Shift+Tab`) and describe the task: what you want, what must not change, and when it is done.
@@ -230,6 +248,7 @@ Then delete the `hooks` entries that call `.agentkit/scripts/` from `.claude/set
 |---|---|
 | `BLOCK: jq not found` during the installation | Install jq ([step 1](#1-requirements)), open a new terminal, run the installer again. Nothing was installed |
 | The guards do nothing in Claude Code | Restart Claude Code. Check that `.claude/settings.local.json` has a `hooks` block; without it, run the installer with `--guards` |
+| The guards do nothing in a worktree | `python .agentkit/scripts/worktree.py new <branch>` adds the missing settings file; then restart Claude Code there |
 | `VERDICT: PASS … NOT CHECKED: diff-cover` | Install the missing tool, or set its command in `.agentkit.json`. Tools from `pip install --user` are found even when they are not on `PATH` |
 | `VERDICT: NOTHING VERIFIED` | No check could run. `verify.py --detect` shows why; set `verify.tests` and `verify.lint` |
 | `No test imports: src/x.py` | No test touches this file, so its lines count as uncovered. Add a test |

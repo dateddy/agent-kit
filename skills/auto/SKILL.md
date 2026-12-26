@@ -7,13 +7,14 @@ argument-hint: <the whole task>
 # Auto run
 
 You coordinate; subagents read, write and review. Your context is the most expensive one in the run, because every turn pays for all of it again. So do not read source files, diffs or logs yourself, and do not repeat what a subagent reported.
-`pl`, `wv`, `vf` and `nt` are the short names in AGENTS.md. A small task (2 files or fewer, no architecture decision) does not need this: just do it.
+`pl`, `wv`, `wt`, `vf` and `nt` are the short names in AGENTS.md. A small task (2 files or fewer, no architecture decision) does not need this: just do it.
 
 Before you start, say in one or two sentences what you are about to do. After that a short line when a wave starts or the plan changes is enough.
 
 ## 1. Prepare
 1. If uncommitted changes are there that the task does not cover, tell the user in one line; leave them alone.
-2. On a protected branch: `git switch -c <type>/<short-name>`. On a task branch that has a plan with open steps: go on with it at 3.
+2. The user wants a worktree, or another session is at work in this folder → `wt new <type>/<short-name>`, pass on its NEXT line and stop: the run starts in a session opened there.
+   On a protected branch: `git switch -c <type>/<short-name>`. On a task branch that has a plan with open steps: go on with it at 3.
 3. Spawn `ak-planner` with the user's request word for word, plus what the user has already decided in this conversation. Nothing else: it reads the repo itself.
 
 ## 2. Ask once

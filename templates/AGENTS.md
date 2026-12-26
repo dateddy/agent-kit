@@ -43,7 +43,7 @@ Short names used below (run with `python`; paths relative to `.agentkit/`):
 - Writing, editing or deleting files outside the repo: state the absolute path and wait for the user's yes.
 
 ## Git
-- On a task branch or in a worktree of your own, commit freely: small commits, as soon as a step passes `vf`. A **commit on or merge into a protected branch** (main, master, …) is the user's decision, and so is a push to one: ask, or have it approved in advance (`merge:main`).
+- On a task branch or in a worktree of your own (`wt new <branch>`; after the merge `wt done <branch>`), commit freely: small commits, as soon as a step passes `vf`. A **commit on or merge into a protected branch** (main, master, …) is the user's decision, and so is a push to one: ask, or have it approved in advance (`merge:main`).
 - Commit, push and PRs go through `/commit` and `/commit-push-pr` (plugin commit-commands). Without the plugin: Conventional Commits, one concern per commit, on a task branch.
 - Before merging into a protected branch run `git log --first-parent --merges -5 <target> --oneline` and follow that merge style (the guard enforces it).
 - Never use `--no-verify` or any other way around a git hook; a hook BLOCK is fixed, not bypassed.

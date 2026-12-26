@@ -3,7 +3,7 @@
 Details for people who already installed the kit. Installation, upgrade and troubleshooting: [README.md](../README.md).
 
 - [Conventions](#conventions)
-- [The parts](#the-parts): [plans](#plans) · [auto runs](#auto-runs) · [keeping-notes](#keeping-notes) · [verify](#verify) · [debugging-systematically](#debugging-systematically) · [run and rmap](#run-and-rmap)
+- [The parts](#the-parts): [plans](#plans) · [auto runs](#auto-runs) · [worktrees](#worktrees) · [keeping-notes](#keeping-notes) · [verify](#verify) · [debugging-systematically](#debugging-systematically) · [run and rmap](#run-and-rmap)
 - [Side questions](#side-questions)
 - [Configuration](#configuration)
 - [Other agents](#other-agents)
@@ -35,7 +35,7 @@ Details for people who already installed the kit. Installation, upgrade and trou
 ## The parts
 
 Short names used below: `nt` = `python .agentkit/skills/keeping-notes/scripts/notes.py`; the others are in `.agentkit/scripts/`:
-`pl` plan.py · `wv` wave.py · `vf` verify.py · `run` run.py · `rmap` repomap.py. You rarely type these yourself; the agent runs them.
+`pl` plan.py · `wv` wave.py · `wt` worktree.py · `vf` verify.py · `run` run.py · `rmap` repomap.py. You rarely type these yourself; the agent runs them.
 
 ### plans
 
@@ -115,6 +115,19 @@ When a wave fails, nothing is committed. `wv done` names the step it suspects: t
 A question that comes up in a subagent anyway would stop the run until you answer. It is refused instead, and `wv finish` lists it (`guards.subagent_ask`).
 
 **Tokens.** Every turn of a session pays for its whole context again, so the length of the main chat is the main cost. Subagents keep what they read to themselves, their prompts are one line long, and `--guards` sets two limits in the Claude Code settings when you have not: `bashOutputMaxChars` 12000 (longer output goes to a file, a preview stays) and `autoCompactWindow` 200000 (a long chat is summarised earlier). Older Claude Code versions ignore a key they do not know.
+
+### worktrees
+
+**What it does:** gives a task a folder and a branch of its own, so that several Claude Code sessions can work on one repository at the same time. `git worktree add` alone leaves out `.claude/settings.local.json`, where the installer puts the hooks, and then the guards are off without a word.
+
+| Command | Does |
+|---|---|
+| `wt new <branch>` | Makes `../<repo>-<name>` on a new branch from the base branch (`--from <ref>`: another start, `--path <dir>`: another folder), or on the branch if it exists, here or on `origin`. Copies the uncommitted settings file from the main checkout and names what git left behind (`.env`, data, uncommitted work). Run again, it only adds the settings if they are missing |
+| `wt done <branch>` | After the merge, from the main checkout: copies the task notes there, then deletes the folder and the local branch |
+
+`wt new` BLOCKs when the start does not contain the scripts the hooks call, for example because the branch with the kit is not merged yet. `wt done` BLOCKs when the branch has a commit that is not in the base branch (local or on `origin`), when something is not committed, when the worktree is locked, and on Windows when a program has the folder open. It WARNs, and removes nothing, when ignored files are only there; caches and folders such as `.venv` and `node_modules` do not count. A branch merged as a squash looks unmerged to git: delete that one yourself.
+
+Open the new folder as a project of its own; a session started in the main checkout keeps using the settings there. The subagents of one `/auto` run share its folder.
 
 ### keeping-notes
 
@@ -280,6 +293,7 @@ Rules in `AGENTS.md` and `SKILL.md` are advice the model can ignore. The guards 
 | force push to a protected branch | BLOCK | |
 | force push to another branch | ask | `guards.destructive` |
 | `reset --hard\|--merge\|--keep`, `clean -f`, `stash drop\|clear`, `checkout -- <path>`, `restore` without `--staged`, `push --delete`, `filter-branch`, `update-ref -d`, `reflog expire`, `gc --prune=now`, `branch -D` or `-d --force` | ask | `guards.destructive` (`ask`/`block`/`allow`) |
+| `worktree remove` when ignored or uncommitted files are only there (the kit's own state and caches do not count) | ask | `guards.destructive` |
 | `branch -D` where every operand is a local branch whose upstream `git branch -vv` shows as `[origin/x: gone]` (what `/clean_gone` deletes); never a protected branch, never `-r`, not under `guards.destructive=block` | allow | |
 | `verify.py`, `vf` or `verify.sh` piped into another command. `> log`, `\|\|`, a pipe into `tail`, `tee` or `cat` at the end of the line, and `set -o pipefail` pass | BLOCK | |
 | `vf; git commit` or `vf \|\| true` followed by `git commit` or `git push`: it does not wait for the verdict. `vf && git commit` passes, in PowerShell `vf; if ($?) { … }` | BLOCK | |
@@ -344,6 +358,7 @@ python -m unittest scripts/tests/test_guard_py.py   # guard.py: tokenizer, rules
 python -m unittest scripts/tests/test_plan_py.py    # plan.py: parser, check, apply, the plan-mode hook
 python -m unittest scripts/tests/test_verify_py.py  # verify.py: modes, config, fallbacks
 python -m unittest scripts/tests/test_wave_py.py    # wave.py: order, commits, failures
+python -m unittest scripts/tests/test_worktree_py.py  # worktree.py: hooks that come along, nothing lost on removal
 python tools/fp_sweep.py            # every documented command through the guards: must print BLOCK=0 ASK=0
 python tools/selftest.py            # installer, migrations from real 0.4.0 and 0.5.0 installs, guards
 ```

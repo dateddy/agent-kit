@@ -11,12 +11,14 @@ The kit was attacked on purpose, by its own new procedure: suspected holes were 
 - Skill `attack` (`/attack`): try to break finished work, keep every hole as a failing test, fix the cause, go again ([attack](docs/reference.md#attack)). `AGENTS.md` asks for a short form of it before a task is reported as done.
 - `/auto`: the reviewer now tries to break the branch and reproduces what it finds. The test of a finding is written before the fix; a second `wv review` shows only the fixes.
 - `vf` fails when a test that a finished step names under `Tests:` does not exist.
+- `wt new <branch>` and `wt done <branch>` (`worktree.py`): a folder and a branch per task that has the guard hooks, and a clean-up after the merge that refuses to lose anything ([worktrees](docs/reference.md#worktrees)).
 - `vf --since <commit>`, config `fs.ask_write`, approval form `merge:<branch>`.
 - `AGENTS.md` and `CLAUDE.md` for work on the kit itself, and `tools/check.py`, which runs all of its checks at the same time.
 
 **Changed**
 - Merging into a protected branch asks, also with `--no-ff` (it used to pass); approve it in advance with `merge:main`. The other ways to move such a branch ask too: cherry-pick, revert, rebase, reset, `branch -f`, `update-ref`, `fetch . x:main`, `gh pr merge`. `git.protected_commit: "allow"` switches these questions off.
 - Subagents may commit on a task branch. While several share the tree they have to name their files.
+- `git worktree remove` asks when files that git ignores, such as data or `.env`, are only in that worktree. Git deletes them without a word.
 - The agent asks before it changes the guards' own files and settings, or writes in `.git/`.
 - The committed notes are scanned for secrets; before, `notes/` was left out.
 - `pl check` blocks `Files: .` and paths outside the repository.

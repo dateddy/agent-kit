@@ -255,3 +255,7 @@ Why: 0.7.0 passed its 222 unit tests, and still judged 100 of the attack command
 ## D-8bf1 · 2026-12-26 · repo · feat/auto-orchestration
 BACKLOG.md and FAILURES.md of the kit repo are local files of the maintainer: gitignored, not linked from tracked files. Projects that install the kit keep a committed FAILURES.md, created from templates/FAILURES.md.
 Why: The user wants them tracked on their machine only.
+
+## D-c1d4 · 2026-12-27 · workflow · feat/auto-orchestration
+The kit makes and removes worktrees itself: wt new copies the uncommitted Claude Code settings into the new folder and refuses a base without the kit's scripts; wt done runs only after the merge and refuses while a commit, an uncommitted change or an ignored file would be lost. It never merges.
+Why: git worktree add leaves .claude/settings.local.json behind, so the guards were off there without a word; git worktree remove deletes ignored files the same way. The user asked for both commands on 2026-12-27.

@@ -9,6 +9,7 @@ Do not confuse it with `templates/AGENTS.md`: that one is installed into other p
 |---|---|
 | `scripts/guard.py` | Judges every shell command and file edit before it runs (hooks `guard-git.sh`, `guard-fs.sh`) |
 | `scripts/plan.py`, `scripts/wave.py` | The plan as a contract; running it in waves of subagents |
+| `scripts/worktree.py` | A worktree per task with its hooks; removing it after the merge |
 | `scripts/verify.py` | "Is it done?": lint, tests, test integrity, coverage of the change, scope |
 | `scripts/gitkit.py`, `scripts/pre-push` | Git hooks: secrets, commit messages, merges |
 | `scripts/akcore.py` | What several scripts share: config, git, finding tools. No rules of its own |

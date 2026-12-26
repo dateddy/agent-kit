@@ -22,7 +22,7 @@
                                                         exits 1 before writing anything if bash cannot find jq
 
 Project install does:
-  <repo>/.agentkit/scripts/         plan.py, wave.py, verify.py, run.py, repomap.py (the short names in AGENTS.md), guard.py
+  <repo>/.agentkit/scripts/         plan.py, wave.py, worktree.py, verify.py, run.py, repomap.py (the short names in AGENTS.md), guard.py
   <repo>/.claude/agents/ak-*.md     the subagents of /auto; one you edited is kept with a WARN (--force replaces it)
   <repo>/.agentkit/skills/<skill>   canonical copy, agent-neutral (referenced by AGENTS.md)
   <repo>/.claude/skills/<skill>     symlink to the above (copy if symlinks are unavailable)
@@ -50,8 +50,8 @@ CHILD_ENV = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
 LEGACY_SKILLS = ("starting-tasks",)  # gone since v3
 HOOK_CMD = "python .agentkit/skills/keeping-notes/scripts/notes.py brief"
 KIT = Path(__file__).resolve().parent.parent
-# every install: AGENTS.md calls them; plan.py, verify.py and wave.py import guard.py
-CORE_SCRIPTS = ("akcore.py", "guard.py", "plan.py", "wave.py", "verify.py", "run.py", "repomap.py")
+# every install: AGENTS.md calls them; plan.py, verify.py, wave.py and worktree.py import guard.py
+CORE_SCRIPTS = ("akcore.py", "guard.py", "plan.py", "wave.py", "worktree.py", "verify.py", "run.py", "repomap.py")
 GUARD_SCRIPTS = ("lib.sh", "py.sh", "guard-git.sh", "guard-fs.sh", "verify.sh", "ruff-fix.sh", "plan-hook.sh", "pre-push")
 VERIFY_IGNORE = (".agentkit/coverage.xml", ".coverage", ".agentkit/scripts/__pycache__/")  # written by a run of verify.py
 # bash fails on CR: with core.autocrlf=true git would check the scripts out with CRLF
@@ -66,7 +66,7 @@ TOKEN_LIMITS = {"bashOutputMaxChars": 12000, "autoCompactWindow": 200000}
 ALL_SKILLS = {p.name: p for p in sorted((KIT / "skills").iterdir()) if (p / "SKILL.md").exists()}
 # short name, path under .agentkit/: the AGENTS.md "Short names" lines
 SHORT = (("nt", "skills/keeping-notes/scripts/notes.py"), ("pl", "scripts/plan.py"), ("wv", "scripts/wave.py"),
-         ("vf", "scripts/verify.py"), ("run", "scripts/run.py"), ("rmap", "scripts/repomap.py"))
+         ("wt", "scripts/worktree.py"), ("vf", "scripts/verify.py"), ("run", "scripts/run.py"), ("rmap", "scripts/repomap.py"))
 AGENTS_MARK = "<!-- Project-specific rules below this line -->"
 
 

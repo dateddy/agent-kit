@@ -375,6 +375,8 @@ def cmd_finish(a, r: Run) -> int:
     deferred.unlink(missing_ok=True)
     (r.root / guard.RUN_STATE).unlink(missing_ok=True)
     print("Merge or push only when the user asks for it.")
+    if ak.git(["rev-parse", "--git-dir"], r.root)[1].strip() != ak.git(["rev-parse", "--git-common-dir"], r.root)[1].strip():
+        print(f"TELL THE USER: this is a worktree. After the merge, from the main checkout: {python_name()} {pl.rel(HERE, r.root)}/worktree.py done {r.branch}")
     return OK
 
 

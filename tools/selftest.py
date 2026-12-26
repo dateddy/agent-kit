@@ -28,6 +28,7 @@ SK = KIT / "skills"
 SCRIPTS = {
     "pl": KIT / "scripts/plan.py",
     "wv": KIT / "scripts/wave.py",
+    "wt": KIT / "scripts/worktree.py",
     "nt": SK / "keeping-notes/scripts/notes.py",
     "gk": KIT / "scripts/gitkit.py",
     "vf": KIT / "scripts/verify.py",
@@ -1058,7 +1059,7 @@ def listed_in_agents(d: Path) -> set:
 
 
 ALL_NOW = {"attack", "auto", "keeping-notes", "debugging-systematically"}
-SHORT_PATHS = {"skills/keeping-notes/scripts/notes.py", "scripts/plan.py", "scripts/wave.py", "scripts/verify.py", "scripts/run.py", "scripts/repomap.py"}
+SHORT_PATHS = {"skills/keeping-notes/scripts/notes.py", "scripts/plan.py", "scripts/wave.py", "scripts/worktree.py", "scripts/verify.py", "scripts/run.py", "scripts/repomap.py"}
 
 
 @scenario("B4", "default install = every skill and the core scripts; every short name in AGENTS.md is a file that runs")
@@ -1206,6 +1207,45 @@ def auto_approvals(t: T):
     log = (d / ".agentkit/state/deferred.jsonl").read_text(encoding="utf-8").splitlines()
     check(len(log) == 1 and "ak-implementer" in log[0], f"put off: {log}")
     check(".agentkit/state" not in git(d, "status", "--porcelain"), "the state files show up in git")
+
+
+@scenario("TR1", "an installed repo: a worktree with hooks that work, a plan and a commit in it, and the clean-up after the merge")
+def worktrees(t: T):
+    need_jq()
+    d = guards_repo(t, "tr1")
+    code, out = kit("install", str(d), "--guards", "--git-hooks", cwd=t.base)
+    check(code == 0, f"install --git-hooks exit {code}: {out[-300:]}")
+    git(d, "switch", "-q", "-c", "chore/kit")
+    t.commit(d, "chore: agent-kit")
+    wt = [sys.executable, d / ".agentkit/scripts/worktree.py"]
+    code, out = run([*wt, "new", "feat/total"], d)
+    check(code == 1 and "--from chore/kit" in out, f"main has no kit yet: exit {code}: {out}")
+    git(d, "switch", "-q", "main")
+    git(d, "merge", "-q", "--no-ff", "chore/kit", "-m", "Merge branch 'chore/kit'")
+    code, out = run([*wt, "new", "feat/total"], d)
+    tree = d.parent / "tr1-total"
+    check(code == 0 and tree.is_dir(), f"new: exit {code}: {out}")
+    hook = settings_of(tree)["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+
+    def ask_hook(command: str) -> str:
+        call = json.dumps({"session_id": "s", "cwd": str(tree), "tool_name": "Bash", "tool_input": {"command": command}})
+        p = subprocess.run([bash_exe(), "-c", hook], cwd=tree, input=call, capture_output=True, text=True, encoding="utf-8",
+                           env=child_env({"CLAUDE_PROJECT_DIR": tree.as_posix()}))
+        return "ask" if '"ask"' in p.stdout else f"exit {p.returncode}"
+
+    check(ask_hook(f'git -C "{d.as_posix()}" merge --no-ff feat/total') == "ask", "the hook in the worktree asks before a merge into main")
+    check(ask_hook("git push --force origin main") == "exit 2", "the hook in the worktree blocks a force push")
+    check(ask_hook('git commit -m "feat: x"') == "exit 0", "a commit in the worktree passes")
+    t.write(tree, {"one.py": "ONE = 1\n", "notes/tasks/feat--total.md": "# note\n"})
+    git(tree, "add", "one.py")
+    check(run(["git", "commit", "-m", "no type"], tree)[0] != 0, "the commit-msg hook runs in the worktree")
+    check(run(["git", "commit", "-m", "feat: add one"], tree)[0] == 0, "a good commit passes")
+    code, out = run([*wt, "done", "feat/total"], d)
+    check(code == 1 and "not merged" in out and tree.is_dir(), f"done before the merge: exit {code}: {out}")
+    git(d, "merge", "-q", "--no-ff", "feat/total", "-m", "Merge branch 'feat/total'")
+    code, out = run([*wt, "done", "feat/total"], d)
+    check(code == 0 and not tree.exists() and (d / "one.py").exists() and (d / "notes/tasks/feat--total.md").exists(), f"done: exit {code}: {out}")
+    check("feat/total" not in git(d, "branch"), "the branch is gone")
 
 
 @scenario("B5", "--with was removed in 0.5.0: any value exits 1, names the CHANGELOG and writes nothing")
@@ -1679,7 +1719,7 @@ def v(t: T):
 # ================================================================ H every script answers --help
 @scenario("H", "every script answers --help with exit 0 under a cp1252 console")
 def h(t: T):
-    scripts = sorted([*SK.glob("*/scripts/*.py"), *(SCRIPTS[n] for n in ("pl", "wv", "vf", "rmap", "run")),
+    scripts = sorted([*SK.glob("*/scripts/*.py"), *(SCRIPTS[n] for n in ("pl", "wv", "wt", "vf", "rmap", "run")),
                       *(KIT / "tools").glob("*.py"), *(KIT / "tools" / "bench").glob("*.py")])
     check(len(scripts) >= 10, f"found only {len(scripts)} scripts")
     bad = []
