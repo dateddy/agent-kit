@@ -30,6 +30,7 @@ Project install does:
   skills, commands and scripts the kit no longer ships are removed when unmodified (tools/shipped_hashes.json)
   notes/ layout + .gitignore rule   via notes.py init
   <repo>/notes/knowledge.md         created (header only) if missing; the agent appends repo/env facts
+  <repo>/.agentkit/ruff.toml        keeps the kit's files out of the project's own ruff runs
   <repo>/.gitattributes             merge=union for notes/decisions.md, notes/debug.jsonl, FAILURES.md
                                     (append-only logs: branches that both add entries merge without a conflict)
 """
@@ -937,6 +938,10 @@ def main() -> int:
     added = append_lines(repo / ".gitignore", VERIFY_IGNORE)
     if added:
         print(f"update {repo / '.gitignore'} ({', '.join(added)})")
+    ruff = repo / ".agentkit" / "ruff.toml"  # else `ruff check --fix .` in the project reports and rewrites the kit's files
+    if not ruff.exists():
+        write_raw(ruff, "# agent-kit's own files are not part of this project's lint and format\nexclude = [\"*\"]\n")
+        print(f"create {ruff}")
     print(merge_gitattributes(repo))
     print(ensure_knowledge(repo))
     if not (repo / "FAILURES.md").exists():  # AGENTS.md asks for an entry per corrected mistake
@@ -959,7 +964,7 @@ def main() -> int:
         code = max(code, git_hooks(repo, install_git_hook))
     if a.guards:
         code = max(code, install_guards(repo, a.team))
-    print("\nDone. Commit .agentkit/skills, .agentkit/scripts, .claude/, AGENTS.md, CLAUDE.md, .agentkit.json, .gitattributes, "
+    print("\nDone. Commit .agentkit/, .claude/, AGENTS.md, CLAUDE.md, .agentkit.json, .gitattributes, "
           "notes/decisions.md, FAILURES.md.")
     return code
 

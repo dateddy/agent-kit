@@ -1502,6 +1502,20 @@ def migrate_between_releases(t: T):
     check(skills_in(d) == ALL_NOW, f"skills: {sorted(skills_in(d))}")
 
 
+@scenario("LN1", "a plain `ruff check .` in the project reports the project's files and none of the kit's")
+def kit_files_stay_out_of_ruff(t: T):
+    check(shutil.which("ruff") is not None, "ruff not found")
+    d = t.repo("ln1", files={"src/a.py": "import os\n", "pyproject.toml": '[tool.ruff.lint]\nselect = ["ALL"]\n'})
+    code, out = kit("install", str(d), "--guards", "--git-hooks", cwd=t.base)
+    check(code == 0, f"install exit {code}: {out[-300:]}")
+    code, out = run(["ruff", "check", ".", "--output-format", "concise"], d)
+    files = {m[1].replace("\\", "/") for m in re.finditer(r"^(\S+?\.py):\d", out, re.M)}
+    check(code == 1 and files == {"src/a.py"}, f"exit {code}: {sorted(files)}")
+    (d / ".agentkit/ruff.toml").write_text("# mine\n", encoding="utf-8")
+    kit("install", str(d), cwd=t.base)
+    check((d / ".agentkit/ruff.toml").read_text(encoding="utf-8") == "# mine\n", "a changed ruff.toml was overwritten")
+
+
 @scenario("MG11", "an upgrade refreshes a CLAUDE.md nobody edited; an edited one is kept, with a NOTE when it lacks the new commands")
 def claude_md_refresh(t: T):
     new = (KIT / "templates" / "CLAUDE.md").read_text(encoding="utf-8")
