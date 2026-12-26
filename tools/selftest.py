@@ -1426,6 +1426,7 @@ def migrate_050(t: T):
                                                "- Tests: test_a\n- Out of scope: b.py\n"})
     code, out = run([sys.executable, d / ".agentkit/skills/writing-plans/scripts/plan.py", "apply"], d)
     check(code == 0, f"0.5.0 pl apply: {out[-300:]}")
+    (d / "CLAUDE.md").write_text((d / "CLAUDE.md").read_text(encoding="utf-8") + "\nOur own rule.\n", encoding="utf-8")  # one nobody edited is refreshed: MG11
     code, out = kit("install", str(d), "--guards", cwd=t.base)
     check(code == 0, f"upgrade exit {code}: {out[-500:]}")
     check("CLAUDE.md still mentions /task" in out, f"no NOTE about the removed /task in CLAUDE.md: {out[-500:]}")
