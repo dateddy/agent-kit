@@ -333,6 +333,9 @@ class FailureTests(WaveCase):
         out = self.wv("finish")
         self.assertIn("PUT OFF", out)
         self.assertIn("git push origin main [push:main]", out)
+        note = (self.repo / "notes/tasks/feat--demo.md").read_text(encoding="utf-8")
+        self.assertNotIn("wv review", note, "a new session would review the branch again")
+        self.assertIn("the user decides about the merge", note)
 
 
 class WaveAttackTests(WaveCase):

@@ -383,6 +383,9 @@ def cmd_finish(a, r: Run) -> int:
         for what, grant in list(asked.items())[:12]:
             print(f"- {what}" + (f" [{grant}]" if grant else ""))
     deferred.unlink(missing_ok=True)
+    rc, text = r.script("notes.py", "task", "--done", "auto run finished", "--next", "the user decides about the merge")
+    if rc == 1:  # else a new session would start with the review again
+        print(f"TELL THE USER: the task note was not updated: {text[:200]}")
     (r.root / guard.RUN_STATE).unlink(missing_ok=True)
     print("Merge or push only when the user asks for it.")
     if ak.git(["rev-parse", "--git-dir"], r.root)[1].strip() != ak.git(["rev-parse", "--git-common-dir"], r.root)[1].strip():
