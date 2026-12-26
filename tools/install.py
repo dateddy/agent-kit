@@ -55,6 +55,7 @@ KIT = Path(__file__).resolve().parent.parent
 CORE_SCRIPTS = ("akcore.py", "guard.py", "plan.py", "wave.py", "worktree.py", "verify.py", "run.py", "repomap.py")
 GUARD_SCRIPTS = ("lib.sh", "py.sh", "guard-git.sh", "guard-fs.sh", "verify.sh", "ruff-fix.sh", "plan-hook.sh", "pre-push")
 VERIFY_IGNORE = (".agentkit/coverage.xml", ".coverage", ".agentkit/scripts/__pycache__/")  # written by a run of verify.py
+CACHES = ("__pycache__", ".ruff_cache", ".mypy_cache", ".pytest_cache")  # tools leave these next to a file: no edit of the user, and never shipped
 # bash fails on CR: with core.autocrlf=true git would check the scripts out with CRLF
 GUARD_EOL = ".agentkit/scripts/** text eol=lf"
 JQ_HINT = ("install jq (https://jqlang.org/download/): Windows `winget install jqlang.jq` (winget may not put it on\n"
@@ -76,7 +77,7 @@ def copy_skill(src: Path, dst: Path) -> None:
         dst.unlink()
     elif dst.exists():
         shutil.rmtree(dst)
-    shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    shutil.copytree(src, dst, ignore=shutil.ignore_patterns(*CACHES, "*.pyc"))
 
 
 def link_or_copy(target: Path, link: Path, replace: bool) -> tuple[str, int]:
@@ -154,7 +155,7 @@ def norm_digest(path: Path) -> str:
 
 
 def dir_files(d: Path) -> list[Path]:
-    return sorted(p for p in d.rglob("*") if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc")
+    return sorted(p for p in d.rglob("*") if p.is_file() and not set(CACHES) & set(p.relative_to(d).parts) and p.suffix != ".pyc")
 
 
 def is_unmodified(d: Path, shipped: dict) -> bool:

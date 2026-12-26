@@ -1511,6 +1511,11 @@ def kit_files_stay_out_of_ruff(t: T):
     code, out = run(["ruff", "check", ".", "--output-format", "concise"], d)
     files = {m[1].replace("\\", "/") for m in re.finditer(r"^(\S+?\.py):\d", out, re.M)}
     check(code == 1 and files == {"src/a.py"}, f"exit {code}: {sorted(files)}")
+    copy = real_copy(d, "keeping-notes")  # as on Windows, where ruff has left its cache in it
+    t.write(copy, {"scripts/.ruff_cache/CACHEDIR.TAG": "x", "scripts/__pycache__/notes.pyc": "x"})
+    code, out = kit("install", str(d), cwd=t.base)
+    check(code == 0 and "WARN" not in out, f"a cache counts as an edit of the user: exit {code}: {[x for x in out.splitlines() if 'WARN' in x]}")
+    check(not [p for p in (d / ".agentkit/skills").rglob(".ruff_cache")], "a cache of the kit's folder was installed")
     (d / ".agentkit/ruff.toml").write_text("# mine\n", encoding="utf-8")
     kit("install", str(d), cwd=t.base)
     check((d / ".agentkit/ruff.toml").read_text(encoding="utf-8") == "# mine\n", "a changed ruff.toml was overwritten")
