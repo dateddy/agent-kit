@@ -210,7 +210,13 @@ def commit(r: Run, n: int, paths: list[str]) -> str:
     return r.git("rev-parse", "--short", "HEAD")[1].strip()
 
 
-def report_failure(r: Run, out: str) -> int:
+def report_failure(r: Run, out: str, wave_files: list[str]) -> int:
+    before = [f for f in re.findall(r"^Out-of-plan file: (.+?)\. Log the reason", out, re.M) if f not in wave_files]
+    if before and re.findall(r"^([a-z-]+) +FAIL\b", out, re.M) == ["scope"]:
+        print("\n".join(out.splitlines()[-MAX_FAIL_LINES:]))
+        print(f"\nBLOCK: not committed. No subagent did this: {', '.join(before[:4])} changed on the branch before the wave. Correct the plan as "
+              "the lines above say (a missing `Base:`?), pl apply (finished steps stay ticked), then wv done again.")
+        return BLOCK
     attempts = int(r.state.get("attempts") or 0) + 1
     r.save(attempts=attempts)
     lines = out.splitlines()
@@ -253,7 +259,7 @@ def cmd_done(a, r: Run) -> int:
         rc, out = r.script("verify.py", *since)
     notes = list(r.state.get("notes") or [])
     if rc == 1:
-        return report_failure(r, out)
+        return report_failure(r, out, [*changed, *in_commits])
     if rc == 2 and "NOTHING VERIFIED" in out:
         notes.append(f"wave {r.state['wave']}: no lint, type or test command ran, so nothing was verified")
     elif rc == 2:

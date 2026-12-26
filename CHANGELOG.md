@@ -34,6 +34,7 @@ The kit was attacked on purpose, by its own new procedure: suspected holes were 
 - `rmap`, `run` and `nt` print paths with forward slashes on Windows: Git Bash drops the backslashes of a pasted path. Two `run`s in the same second no longer write one log.
 - An upgrade refreshes a `CLAUDE.md` nobody edited, and says so when an edited one lacks the new commands.
 - `wv show` works before `pl apply`.
+- `pl check` WARNs when the branch starts from another one that is not merged, and gives the `Base:` line. Before, `/auto` found that out after the first wave, and `wv done` sent the work back to a subagent that had done nothing wrong.
 - Text with line breaks could forge an entry in `decisions.md` or tick a step. `nt` writes LF on Windows.
 
 **Migration:** run `install.py` with your usual flags and restart Claude Code. Two things may stop you that did not before: a plan whose `Tests:` name tests nobody wrote, and a commit with a key in `notes/`.

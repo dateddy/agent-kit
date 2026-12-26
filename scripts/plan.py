@@ -283,6 +283,19 @@ def deleted_on_branch(fp: str, r: Path) -> bool:
                                        "--", f":(literal){fp}"], r))
 
 
+def unnamed_parent(r: Path, steps: list[dict]) -> str:
+    """The unmerged branch this one was started from, when the scope check would take its files for files of this task."""
+    import verify  # it imports this module
+    cfg = ak.Cfg(r, warn=False)
+    branch, base = ak.current_branch(r), cfg.base_ref()
+    if not base or not branch or cfg.is_protected(branch):
+        return ""
+    ignore = verify.default_ignores(cfg, str(cfg.verify("coverage_xml", ".agentkit/coverage.xml")))
+    planned = [f for s in steps for f, _ in split_files(s.get("Files", ""))]
+    bad = [f for f in ak.git_lines(["diff", "--name-only", f"{base}...HEAD"], r) if not verify.ignored(f, ignore) and not verify.in_plan(f, planned)]
+    return verify.stacked_on(r, branch, base, bad) if bad else ""
+
+
 def check_text(text: str, r: Path) -> tuple[list[str], list[str], dict]:
     """(BLOCK messages, WARN messages, parsed plan)."""
     plan = parse(text)
@@ -303,6 +316,10 @@ def check_text(text: str, r: Path) -> tuple[list[str], list[str], dict]:
     base = head.get("Base", "").strip().strip("`")
     if base and all(ak.git(["rev-parse", "--verify", "-q", f"{x}^{{commit}}"], r)[0] for x in (base, f"origin/{base}")):
         warns.append(f"Base: '{base}' is not a branch here — the scope check will compare with the base branch")
+    parent = "" if base else unnamed_parent(r, steps)
+    if parent:
+        warns.append(f"this branch starts from {parent}, which is not merged yet, and the scope check would count its files as yours — "
+                     f"add the line `Base: {parent}` under `# Plan:`")
     if not steps:
         errs.append("no steps ('### Step 1: <title>')")
     if len(steps) > (MAX_STEPS_WAVES if any(s.get("Needs") for s in steps) else MAX_STEPS_WARN):

@@ -250,6 +250,32 @@ class FailureTests(WaveCase):
         self.wv("done")
         self.assertEqual(len(self.log()), 2)
 
+    def test_files_of_an_unmerged_parent_are_the_plan_s_fault_not_a_subagent_s(self):
+        self.start(branch=None)
+        git(self.repo, "switch", "-q", "-c", "chore/parent")
+        self.put("parent.txt")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "chore: parent")
+        git(self.repo, "switch", "-q", "-c", "feat/demo")
+        path = self.repo / "notes/tasks/feat--demo.plan.md"
+        self.put("notes/tasks/feat--demo.plan.md", DIAMOND)
+        rc, out = self.run_s("plan.py", "check")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("`Base: chore/parent`", out)
+        self.run_s("plan.py", "apply")
+        self.wv("next")
+        self.put("a.txt")
+        self.put("b.txt")
+        for _ in range(3):  # it never counts as a failed try of the subagents
+            out = self.wv("done", rc=1)
+            self.assertIn("No subagent did this", out)
+            self.assertNotIn("Looks like", out)
+        path.write_text(DIAMOND.replace("Done when:", "Base: chore/parent\nDone when:"), encoding="utf-8")
+        rc, out = self.run_s("plan.py", "apply")
+        self.assertEqual(rc, 0, out)
+        self.wv("done")
+        self.assertEqual(len(self.log()), 3, "the parent's commit and one per step")
+
     def test_a_step_that_changed_nothing_is_not_done(self):
         self.start()
         self.wv("next")

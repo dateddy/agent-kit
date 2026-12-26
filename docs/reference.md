@@ -79,7 +79,7 @@ Other headings and prose may surround the contract; only the fields are checked.
 | `Needs:` names a later step, `Agent:` is not a known model, `Commit:` is not a Conventional Commit subject | BLOCK |
 | Manual verification, no tests, glob in Files, no `Done when:`, more than 8 steps (20 when the plan uses `Needs:`), a `Base:` that is not a branch or commit, an `Approvals:` entry nobody understands | WARN |
 
-**Stacked branch:** when the branch starts from another task branch that is not merged yet, add `Base: <that branch>` to the head of the plan. The scope check then compares with that branch instead of the main one.
+**Stacked branch:** when the branch starts from another task branch that is not merged yet, add `Base: <that branch>` to the head of the plan. The scope check then compares with that branch instead of the main one. `pl check` WARNs when the line is missing.
 
 **Commands:** `pl template` · `pl path` · `pl check` · `pl apply` (load steps into the task note; a step whose text did not change keeps its tick, also at a new number) · `pl step N` (only step N, for the executor). The **active step** is the first unchecked item of the task note's `## Plan` checklist.
 

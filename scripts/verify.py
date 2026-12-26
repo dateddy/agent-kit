@@ -714,12 +714,12 @@ def scope_base(ctx: Ctx, plan: Path) -> str:
     return ctx.base
 
 
-def stacked_on(ctx: Ctx, bad: list[str]) -> str:
+def stacked_on(root: Path, branch: str, base: str, bad: list[str]) -> str:
     """The unmerged local branch this one was created from, when it accounts for some of the out-of-plan files; else ""."""
     refs = ak.git_lines(["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "--merged=HEAD",
-                         f"--no-merged={ctx.base}", "refs/heads"], ctx.root)
+                         f"--no-merged={base}", "refs/heads"], root)
     for ref in refs:
-        if ref != ctx.branch and set(bad) & set(ak.git_lines(["diff", "--name-only", f"{ctx.base}...{ref}"], ctx.root)):
+        if ref != branch and set(bad) & set(ak.git_lines(["diff", "--name-only", f"{base}...{ref}"], root)):
             return ref
     return ""
 
@@ -762,7 +762,7 @@ def stage_scope(ctx: Ctx) -> Res:
     lines = [f"Out-of-plan file: {f}. Log the reason in the decision log or revert." for f in bad[:10]]
     if len(bad) > 10:
         lines.append(f"(+{len(bad) - 10} more)")
-    parent = stacked_on(ctx, bad) if base == ctx.base else ""
+    parent = stacked_on(ctx.root, ctx.branch, ctx.base, bad) if base == ctx.base else ""
     if parent:
         lines.append(f"This branch was created from {parent}, which is not merged into {ctx.base}. If its files are the ones above, "
                      f"add the line `Base: {parent}` under `# Plan:` in {plan.relative_to(ctx.root).as_posix()}, or merge it first.")
