@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 # the scratch directory may lie inside a repository (a stray ~/.git): git must not look above it
@@ -1495,6 +1496,18 @@ class ApprovalTests(unittest.TestCase):
         target = os.path.join(self.tmp.name, "out", "b.txt")
         self.assertEqual(self.hook("edit", {"file_path": target})[0], "allow")
         self.assertEqual(self.hook("edit", {"file_path": target + "/../../x"})[0], "ask")
+
+    def test_only_this_session_s_valid_approvals_are_named_as_such(self):
+        now = int(time.time())
+        self.state("approvals.json", [{"grant": "merge:main", "session": "s1", "at": now},
+                                      {"grant": "push:main", "session": "s2", "at": now},
+                                      {"grant": "push:dev", "at": now},
+                                      {"grant": "push:old", "session": "s1", "at": now - guard.APPROVAL_HOURS * 3600 - 1}])
+        self.assertEqual(guard.session_grants(self.repo, "s1"), ["merge:main"])
+        self.assertEqual(guard.session_grants(self.repo, ""), [])
+        for at in ("soon", [], 10 ** 400):
+            self.state("approvals.json", [{"grant": "merge:main", "session": "s1", "at": at}])
+            self.assertEqual(guard.session_grants(self.repo, "s1"), [], at)
 
     def test_an_approval_expires(self):
         self.state("approvals.json", [{"grant": "push:main", "session": "s1", "at": guard.time.time() - 25 * 3600}])

@@ -35,6 +35,7 @@ The kit was attacked on purpose, by its own new procedure: suspected holes were 
 - An upgrade refreshes a `CLAUDE.md` nobody edited, and says so when an edited one lacks the new commands.
 - `/auto`: fixes made after the second review were never reviewed. They now get one confirming review, whose findings go into the report and not into new steps; `wv finish` names the commits no review has seen ([auto runs](docs/reference.md#auto-runs)).
 - `wv next`, `wv done` and the task note name the step that is really next, instead of always `wv review`.
+- `wv finish` names an approval for a merge or a push that you gave in this session, instead of always saying that you have to ask for it.
 - `wv show` works before `pl apply`. After `wv finish` the task note no longer sends the next session back to the review.
 - `ruff check .` in a project no longer reports (and with `--fix` rewrites) the files of the kit: 119 findings in a small project.
 - `pl check` WARNs when the branch starts from another one that is not merged, and gives the `Base:` line. Before, `/auto` found that out after the first wave, and `wv done` sent the work back to a subagent that had done nothing wrong.

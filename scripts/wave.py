@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -336,6 +337,20 @@ def not_reviewed(r: Run) -> str:
     return f"{why}{len(new)} commit(s) no review has seen: {'; '.join(new[:MAX_NAMED])}{more}" if new else ""
 
 
+def merge_line(r: Run) -> str:
+    """Whether merge or push may be done: only an approval of this very session that has not expired says yes."""
+    def wanted(grants: list[str]) -> list[str]:
+        return list(dict.fromkeys(g for g in grants if g.startswith(("merge:", "push:"))))
+
+    session, ask = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip(), "Merge or push only when the user asks for it."
+    mine = wanted(guard.session_grants(str(r.root), session))
+    if mine:
+        return f"The user approved in this session: {', '.join(mine)}. That may be done now; any other merge or push only when the user asks for it."
+    if not session and (r.root / guard.APPROVALS).is_file():
+        return ask + " (There is an approvals file, but this command got no session id, so nothing in it is counted.)"
+    return ask
+
+
 def cmd_review(a, r: Run) -> int:
     rounds, seen = int(r.state.get("reviews") or 0), str(r.state.get("reviewed") or "")
     if rounds > MAX_REVIEWS:
@@ -421,7 +436,7 @@ def cmd_finish(a, r: Run) -> int:
     if rc == 1:  # else a new session would start with the review again
         print(f"TELL THE USER: the task note was not updated: {text[:200]}")
     (r.root / guard.RUN_STATE).unlink(missing_ok=True)
-    print("Merge or push only when the user asks for it.")
+    print(merge_line(r))
     if ak.git(["rev-parse", "--git-dir"], r.root)[1].strip() != ak.git(["rev-parse", "--git-common-dir"], r.root)[1].strip():
         print(f"TELL THE USER: this is a worktree. After the merge, from the main checkout: {python_name()} {pl.rel(HERE, r.root)}/worktree.py done {r.branch}")
     return OK

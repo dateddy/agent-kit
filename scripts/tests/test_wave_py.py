@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -132,8 +133,10 @@ class WaveCase(unittest.TestCase):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(text.encode("utf-8"))
 
+    session = ""  # the id Claude Code gives its commands; never the one of the session that runs these tests
+
     def run_s(self, name, *args):
-        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, "CLAUDE_CODE_SESSION_ID": self.session}
         p = subprocess.run([sys.executable, str(SCRIPTS / name), *args], cwd=self.repo, stdin=subprocess.DEVNULL, capture_output=True,
                            text=True, encoding="utf-8", env=env)
         return p.returncode, p.stdout + p.stderr
@@ -492,6 +495,49 @@ class ReviewRoundTests(WaveCase):
         self.assertIn("Next: wv finish", self.do_steps(4))
         self.assertIn("wv finish", self.note())
         self.assertNotIn("wv review", self.note())
+
+
+class FinishGrantTests(WaveCase):
+    """What `wv finish` says about merge and push: only an approval of this very session that has not expired counts."""
+
+    ASK = "Merge or push only when the user asks for it."
+
+    def finish(self, *entries, session="s1"):
+        self.session = session
+        self.start(plan(step(1, "f1.txt (new)")))
+        self.do_steps(1)
+        if entries:
+            self.put(".agentkit/state/approvals.json", json.dumps(list(entries)))
+        return self.wv("finish")
+
+    @staticmethod
+    def entry(grant, session="s1", hours=0.0):
+        return {"grant": grant, "session": session, "at": int(time.time() - hours * 3600)}
+
+    def test_a_valid_approval_is_named(self):
+        out = self.finish(self.entry("merge:main"), self.entry("push:main", "s2"), self.entry("write:../out/**"))
+        self.assertNotIn(self.ASK, out)
+        self.assertRegex(out, r"merge:main.*may be done now")
+        self.assertNotIn("push:main", out)
+        self.assertNotIn("write:", out)
+
+    def test_expired_foreign_or_nameless_approvals_do_not_count(self):
+        no_session = {k: v for k, v in self.entry("merge:main").items() if k != "session"}
+        for what, e in (("expired", self.entry("merge:main", hours=25)), ("another session", self.entry("merge:main", "s2")),
+                        ("no session", no_session), ("empty session", self.entry("merge:main", "")),
+                        ("another kind", self.entry("write:../out/**")), ("no time", {**self.entry("merge:main"), "at": "soon"})):
+            with self.subTest(what):
+                out = self.finish(e)
+                self.assertIn(self.ASK, out)
+                self.assertNotIn("may be done now", out)
+        self.assertIn(self.ASK, self.finish())
+
+    def test_without_a_session_id_nothing_is_guessed(self):
+        out = self.finish(self.entry("merge:main"), self.entry("push:main", ""), session="")
+        self.assertIn(self.ASK, out)
+        self.assertNotIn("may be done now", out)
+        self.assertIn("session id", out)
+        self.assertNotIn("session id", self.finish(session=""), "nothing was approved, so there is nothing to explain")
 
 
 if __name__ == "__main__":
