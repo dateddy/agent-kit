@@ -133,7 +133,7 @@ Open the new folder as a project of its own; a session started in the main check
 
 **What it does:** keeps task state in files instead of chat history, so any session (any agent, any model, after `/compact`, next week) can resume from a short brief.
 
-- `notes/tasks/<branch>.md`: one note per task branch (goal, plan checklist, next action, files, log). Personal, gitignored.
+- `notes/tasks/<branch>.md`: one note per task branch (goal, plan checklist, next action, files, log). Personal, gitignored. `/` becomes `--` in the file name; a branch name with letters outside ASCII also gets a short hash (`feat/tìm` → `feat--t-m-fb42e45e.md`), so that names which differ only by an accent do not share a file.
 - `notes/decisions.md`: project-wide, append-only, committed. Ids are `D-3f9a` (4 random hex, so branches never collide). To change a decision add a new one with `--supersedes D-007`.
 - `notes/knowledge.md`: committed, one line per fact: `- <fact>; <right way> (verified YYYY-MM-DD: <command or evidence>)`. The agent adds a line after 3 or more tries to find the right way with the environment or a tool, or after you correct a wrong claim about the repo, and says so in one line. Not for bugs (their cause goes in the fix commit), decisions or agent mistakes (`FAILURES.md`).
 
@@ -280,7 +280,7 @@ Rules in `AGENTS.md` and `SKILL.md` are advice the model can ignore. The guards 
 | `verify.sh` | Claude Code `Stop` (`--hook`), `pre-push` (`--push`), by hand | The single "is this done?" gate; `--stages`, `verify.hook_stages`, `verify.push_stages` pick the stages per caller |
 | `plan-hook.sh check\|save\|answers` | Claude Code `PreToolUse` / `PostToolUse` (matcher `ExitPlanMode`), `PostToolUse` (matcher `AskUserQuestion`) | `plan.py hook`: checks the plan before you are asked to accept it, keeps the accepted one for `pl apply`, records [approvals](#approvals); see [plans](#plans) |
 | `ruff-fix.sh` | Claude Code `PostToolUse` (matcher `Edit\|Write`) | `ruff check --fix` and `ruff format` on the edited `.py` file only, and only when it belongs to this repository. It leaves unused imports alone (the code that uses them may be the next edit), and the import order too while an imported project module does not exist yet; `vf` still reports both. When `verify.lint` or `verify.format` is a command of your own it runs only if that command is ruff and `ruff_cmd` names it, e.g. `"ruff_cmd": "uv run ruff"` |
-| `lib.sh` | sourced | Config reading (`jq` on `.agentkit.json`), protected-branch matching, base branch, slug |
+| `lib.sh` | sourced | Config reading (`jq` on `.agentkit.json`), protected-branch matching, base branch |
 
 <a id="guard-rules"></a>**Rules of `guard-git.sh` and `guard-fs.sh`** (all in `guard.py`; tests: `scripts/tests/test_guard_py.py`, `test_guard_git.sh`). A rule answers allow, **ask** (Claude Code shows its permission prompt) or **BLOCK**; the first BLOCK wins, then the first ask. An ask that you [approved in advance](#approvals) is allowed; in a subagent any other ask is refused and listed at the end. Set `AGENTKIT_HEADLESS=1` for runs nobody watches (`claude -p`, CI): every ask then becomes a BLOCK that says so.
 

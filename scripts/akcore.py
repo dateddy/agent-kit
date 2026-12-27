@@ -11,6 +11,7 @@ Config is read from <repo>/.agentkit.json. `verify` is the one block for the gat
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import site
 import subprocess
 import sys
 import sysconfig
+import unicodedata
 from pathlib import Path
 
 IS_NT = os.name == "nt"
@@ -84,10 +86,15 @@ def current_branch(root: Path) -> str:
 
 
 def slug(branch: str) -> str:
-    """Must match slug() in skills/keeping-notes/scripts/notes.py."""
-    s = branch.replace("/", "--")
-    s = re.sub(r"[^A-Za-z0-9._-]+", "-", s)
-    return s.strip("-")
+    """The file name of a branch's note and plan. Must match slug() in skills/keeping-notes/scripts/notes.py.
+
+    An ASCII name keeps the file it always had. Any other name gets a short hash: feat/tìm and feat/tím both become feat--t-m."""
+    branch = unicodedata.normalize("NFC", branch)  # macOS may spell an accent as two characters
+    s = re.sub(r"[^A-Za-z0-9._-]+", "-", branch.replace("/", "--")).strip("-")
+    if branch.isascii():
+        return s
+    digest = hashlib.sha256(branch.encode("utf-8", "replace")).hexdigest()[:8]
+    return f"{s}-{digest}".lstrip("-")
 
 
 def as_list(v) -> list[str]:

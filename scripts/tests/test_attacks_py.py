@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -22,6 +23,7 @@ from unittest import mock
 os.environ["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(tempfile.gettempdir()))
 SCRIPTS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS))
+import akcore as ak  # noqa: E402
 import gitkit  # noqa: E402
 import guard  # noqa: E402
 import plan as pl  # noqa: E402
@@ -200,6 +202,60 @@ class NotesTests(RepoCase):
         self.call(notes.main, "task", "--goal", "g")
         for f in ("notes/decisions.md", "notes/tasks/feat--x.md", ".gitignore"):
             self.assertNotIn(b"\r", (self.root / f).read_bytes(), f)
+
+
+class BranchFileTests(RepoCase):
+    """The note and the plan of a branch are found by its name, so two branches must not come out as one file."""
+
+    ACCENTED = ("feat/tìm", "feat/tím", "feat/tim", "feat/t-m", "feat/đo", "feat/đ", "日本", "中国")
+
+    def test_names_that_differ_only_by_accents_have_their_own_note(self):
+        for branch in ("feat/tìm", "feat/tím"):
+            self.git("switch", "-q", "-c", branch)
+            self.call(notes.main, "task", "--goal", f"goal of {branch}", "--plan", f"step of {branch}")
+        for branch in ("feat/tìm", "feat/tím"):
+            note = notes.load_note(self.root / "notes", branch)
+            self.assertEqual((note.branch, note.goal, note.plan), (branch, f"goal of {branch}", [[False, f"step of {branch}"]]))
+
+    def test_names_that_differ_only_by_accents_have_their_own_plan(self):
+        paths = set()
+        for branch in ("feat/tìm", "feat/tím"):
+            self.git("switch", "-q", "-c", branch)
+            paths.add(pl.default_path(self.root))
+        self.assertEqual(len(paths), 2, paths)
+
+    def test_every_script_finds_the_same_file(self):
+        names = {b: ak.slug(b) for b in self.ACCENTED}
+        self.assertEqual(len({n.lower() for n in names.values()}), len(set(names)), names)
+        for branch, name in names.items():
+            self.assertEqual(notes.slug(branch), name)
+            self.assertRegex(name, r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+    def test_the_two_spellings_of_one_accent_are_one_branch(self):
+        """macOS may hand over `ì` as `i` plus an accent, for the same branch."""
+        for slug in (ak.slug, notes.slug):
+            self.assertEqual(slug(unicodedata.normalize("NFD", "feat/tìm")), slug(unicodedata.normalize("NFC", "feat/tìm")))
+
+    def test_ascii_names_keep_the_file_they_had(self):
+        for branch, name in (("feat/x", "feat--x"), ("a/b/c", "a--b--c"), ("fix/v1.2_b", "fix--v1.2_b"), ("feat/a@b", "feat--a-b"), ("-a b/c!-", "a-b--c")):
+            for slug in (ak.slug, notes.slug):
+                self.assertEqual(slug(branch), name)
+
+    def test_a_note_under_the_old_name_is_listed_but_never_replaces_the_new_one(self):
+        self.git("switch", "-q", "-c", "feat/tìm")
+        old = "# Task: old goal\n- branch: feat/tìm\n- status: active\n"
+        self.put("notes/tasks/feat--t-m.md", old)
+        self.assertIn("old goal", self.call(notes.main, "tasks")[1])
+        self.call(notes.main, "task", "--goal", "new goal")
+        listed = self.call(notes.main, "tasks")[1]
+        self.assertIn("new goal", listed)
+        self.assertNotIn("old goal", listed)
+        self.git("switch", "-q", "feat/x")
+        self.git("branch", "-D", "feat/tìm")
+        self.call(notes.main, "sync")
+        note = notes.load_note(self.root / "notes", "feat/tìm")
+        self.assertEqual((note.goal, note.status), ("new goal", "done"))
+        self.assertEqual((self.root / "notes/tasks/feat--t-m.md").read_text(encoding="utf-8"), old)
 
 
 class TestChangeTests(RepoCase):
