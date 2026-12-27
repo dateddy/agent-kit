@@ -48,6 +48,8 @@ def git(cwd, *args):
 
 @unittest.skipUnless(HAVE_BASH, "needs bash for the tool stubs")
 class VerifyCase(unittest.TestCase):
+    python = sys.executable  # the interpreter that runs verify.py
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="ak-verify-py-"))
@@ -97,7 +99,7 @@ class VerifyCase(unittest.TestCase):
         e = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"], "STUB_LOG": str(self.log),
              "PYTHONNOUSERSITE": "1",  # and no ruff / pytest / diff-cover from `pip install --user` either
              "PYTHONPATH": str(self.nomod), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, **(env or {})}
-        p = subprocess.run([sys.executable, str(VERIFY), *args], cwd=cwd or self.repo, input=stdin, capture_output=True,
+        p = subprocess.run([str(self.python), str(VERIFY), *args], cwd=cwd or self.repo, input=stdin, capture_output=True,
                            text=True, env=e, encoding="utf-8")
         return p.returncode, p.stdout, p.stderr
 
@@ -279,12 +281,19 @@ class AutoToolTests(VerifyCase):
     """"auto" (the default) runs a stage when its tool exists and SKIPs it when not; true or an explicit tool key means
     required (FAIL when missing); false / null switch it off. Applies to every stage, diff-cover included."""
 
+    @classmethod
+    def setUpClass(cls):
+        """verify also looks for the tools next to its interpreter, where `pip install ruff` puts them: use an empty venv."""
+        super().setUpClass()
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(cls.tmp / "venv")], check=True, capture_output=True)
+        cls.python = cls.tmp / "venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
     def path_with(self, *tools):
         """A PATH holding only python, git, bash and the named stubs: no other ruff / pytest / diff-cover can be found."""
         d = Path(tempfile.mkdtemp(dir=self.tmp))
         for t in tools:
             shutil.copy(self.bin / t, d / t)
-        dirs = [d, Path(sys.executable).parent, Path(shutil.which("git")).parent]
+        dirs = [d, self.python.parent, Path(shutil.which("git")).parent]
         if akcore.find_bash():
             dirs.append(Path(akcore.find_bash()).parent)
         return os.pathsep.join(str(x) for x in dict.fromkeys(dirs))
