@@ -5,9 +5,10 @@
   wave.py next               start the next wave and print the subagents to spawn; prints a running wave again
   wave.py done               every subagent of the wave has reported: format, vf, one commit per step, tick, next wave
        --tests-ok "WHY"      tests were removed or weakened because the plan asks for it; WHY goes into the final report
-  wave.py review             write the plan and the branch's diff to one file for the reviewer; the second time only what
-       --all                 changed since the first (--all: everything again)
-  wave.py finish             end the run: commits, notes, and what was put off for the user to decide
+  wave.py review             write the plan and the branch's diff to one file for the reviewer; after the first time only what
+       --all                 changed since the last (--all: everything again). Two reviews, then one confirming pass over the
+                             last fixes, whose findings go into the report; after that it refuses
+  wave.py finish             end the run: commits, notes, commits no review has seen, and what was put off for the user to decide
   wave.py stop               give up the running wave (keeps the files and the ticks)
        --trailer "K: V"      with next or done: a trailer for every commit of this run (e.g. Co-Authored-By)
 
@@ -43,7 +44,8 @@ IMPLEMENTER, REVIEWER = "ak-implementer", "ak-reviewer"
 MAX_FAIL_LINES = 45
 MAX_ATTEMPTS = 3        # failed checks of one wave before the user has to decide: a loop that does not converge only burns tokens
 MAX_FILE_DIFF = 40_000  # characters of one file's diff in the review file
-MAX_REVIEWS = 2         # review, fix, review the fixes
+MAX_REVIEWS = 2         # review, fix, review the fixes; the fixes of the last one get a confirming review that makes no new steps
+MAX_NAMED = 10          # commits named in one line of the report
 MAX_REVIEW = 400_000    # of all files together, about 100k tokens
 SUBJECT_MAX = 72
 REVIEW = Path(".agentkit") / "state" / "review.md"
@@ -168,7 +170,7 @@ def cmd_next(a, r: Run) -> int:
     if not r.running:
         waves = r.waves(r.ticked)
         if not waves:
-            print("Every step is done. Next: wv review")
+            print(f"Every step is done. Next: {after_steps(r)}")
             return OK
         r.save(running=waves[0], given={str(n): pl.digest(r.steps[n]) for n in waves[0]}, wave=int(r.state.get("wave") or 0) + 1, attempts=0, base=r.head())
         mine = [f for n in waves[0] for f in r.files(n)]
@@ -283,7 +285,7 @@ def cmd_done(a, r: Run) -> int:
         if paths:
             commits.append(f"{commit(r, n, paths)} {subject(r, n)}")
     after = r.waves(r.ticked | set(now))
-    upcoming = f"wv next (wave of step {', '.join(map(str, after[0]))})" if after else "wv review"
+    upcoming = f"wv next (wave of step {', '.join(map(str, after[0]))})" if after else after_steps(r)
     args = [x for n in now for x in ("--check", str(n))]
     rc, text = r.script("notes.py", "task", *args, "--done", f"wave {r.state['wave']}: step {', '.join(map(str, now))}", "--next", upcoming)
     if rc:
@@ -293,7 +295,7 @@ def cmd_done(a, r: Run) -> int:
     print(f"vf {'PASS' if full else 'PASS (affected tests)'} · committed: " + ("; ".join(commits) or "nothing new (the subagent had committed)"))
     if after:
         return cmd_next(a, r)
-    print("Every step is done and the full vf passed. Next: wv review")
+    print(f"Every step is done and the full vf passed. Next: {after_steps(r)}")
     return OK
 
 
@@ -313,15 +315,41 @@ def review_base(r: Run) -> str:
     return out
 
 
+def after_steps(r: Run) -> str:
+    """What to run once every step is done."""
+    rounds = int(r.state.get("reviews") or 0)
+    if rounds > MAX_REVIEWS:
+        return "wv finish (the confirming review is done)"
+    if rounds and r.state.get("reviewed") == r.head():
+        return "wv finish (the last review has seen every commit; first add what it found as new steps)"
+    return "wv review (the confirming one: only the last fixes)" if rounds == MAX_REVIEWS else "wv review"
+
+
+def not_reviewed(r: Run) -> str:
+    """The commits of the branch that no review of this run was given; '' when there are none."""
+    seen = str(r.state.get("reviewed") or "")
+    why = "" if seen else "no review is on record for this run: "
+    if seen and r.git("merge-base", "--is-ancestor", seen, "HEAD")[0] != 0:
+        seen, why = "", "the history was rewritten after the last review: "
+    new = ak.git_lines(["log", "--oneline", "--no-decorate", "HEAD", f"^{review_base(r)}", *([f"^{seen}"] if seen else [])], r.root)
+    more = f"; and {len(new) - MAX_NAMED} more" if len(new) > MAX_NAMED else ""
+    return f"{why}{len(new)} commit(s) no review has seen: {'; '.join(new[:MAX_NAMED])}{more}" if new else ""
+
+
 def cmd_review(a, r: Run) -> int:
-    base = review_base(r)
     rounds, seen = int(r.state.get("reviews") or 0), str(r.state.get("reviewed") or "")
+    if rounds > MAX_REVIEWS:
+        raise Stop("the confirming review was the last one of this run. What is still open goes into the final report, not into new steps. Next: wv finish")
+    base, confirming = review_base(r), rounds == MAX_REVIEWS
     again = bool(seen and not a.all and r.git("merge-base", "--is-ancestor", seen, "HEAD")[0] == 0)
     if again:
         if seen == r.head():
             print("Nothing changed since the last review. Next: wv finish")
             return OK
         base = seen
+    left = sorted(set(r.steps) - r.ticked)
+    if confirming and left:  # there is only one: it has to see every fix
+        raise Stop(f"step {', '.join(map(str, left))} is not done, and only one review is left. Next: wv next")
     names = [f for f in ak.git_lines(["diff", "--name-only", base], r.root) if not f.startswith((".agentkit/", ".claude/"))]
     room = MAX_REVIEW
     parts = [pl.read(r.plan_file).strip(), "", f"# Diff of {r.branch} against {base[:10]}"
@@ -343,8 +371,11 @@ def cmd_review(a, r: Run) -> int:
     print(f"Spawn: subagent_type {REVIEWER} · description \"Review {r.branch}\" · prompt: Review branch {r.branch}. "
           f"The plan and the whole diff are in {REVIEW.as_posix()}.")
     r.save(reviews=rounds + 1, reviewed=r.head())
-    if rounds + 1 >= MAX_REVIEWS:
-        print(f"This is review {rounds + 1}, the last one: fix what loses data or gives wrong results, put the rest in the report. Then wv finish")
+    if confirming:
+        print("This is the confirming review of the last fixes. Its findings are no new steps: put them in the final report. Then wv finish")
+    elif rounds + 1 == MAX_REVIEWS:
+        print(f"This is review {rounds + 1}, the last one whose findings become steps: fix what loses data or gives wrong results (new steps, pl apply, "
+              "wv next), then wv review once more to confirm those fixes. The rest goes into the report. Nothing to fix: wv finish")
     else:
         print("Findings: add them to the plan file as new steps (the test each one names under Tests:), pl apply, wv next. No findings: wv finish")
     return OK
@@ -369,6 +400,9 @@ def cmd_finish(a, r: Run) -> int:
         print(f"assumptions: {r.plan['head']['Assumptions']}")
     for x in r.state.get("notes") or []:
         print(f"TELL THE USER: {x}")
+    unseen = not_reviewed(r)
+    if unseen:
+        print(f"TELL THE USER: {unseen}")
     deferred = r.root / guard.DEFERRED
     asked: dict[str, str] = {}
     for line in pl.read(deferred).splitlines() if deferred.is_file() else ():

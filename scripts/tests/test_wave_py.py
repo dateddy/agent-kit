@@ -149,6 +149,16 @@ class WaveCase(unittest.TestCase):
     def running(self):
         return json.loads((self.repo / ".agentkit/state/run.json").read_text(encoding="utf-8")).get("running")
 
+    def note(self):
+        return (self.repo / "notes/tasks/feat--demo.md").read_text(encoding="utf-8")
+
+    def do_steps(self, last):
+        """Plan the steps 1..last (step n makes f<n>.txt) and do the last one; the earlier ones are done already."""
+        self.apply(plan(*(step(n, f"f{n}.txt (new)") for n in range(1, last + 1))))
+        self.wv("next")
+        self.put(f"f{last}.txt")
+        return self.wv("done")
+
 
 class FlowTests(WaveCase):
     def test_the_whole_run_parallel_then_linear(self):
@@ -392,6 +402,96 @@ class WaveAttackTests(WaveCase):
         text = (self.repo / ".agentkit/state/review.md").read_text(encoding="utf-8")
         self.assertLess(len(text), 470_000)
         self.assertIn("big/13.txt: not shown, the diff is too long; run: git diff", text)
+
+
+class ReviewRoundTests(WaveCase):
+    """Two reviews, then one confirming pass over the last fixes; after it the run always ends."""
+
+    def start_reviewed(self, rounds):
+        """A run in which `rounds` reviews were done, each on one new step."""
+        self.start(plan(step(1, "f1.txt (new)")))
+        for n in range(1, rounds + 1):
+            self.do_steps(n)
+            self.wv("review")
+
+    def review_file(self):
+        return (self.repo / ".agentkit/state/review.md").read_text(encoding="utf-8")
+
+    def test_the_fixes_after_the_last_review_get_one_confirming_review(self):
+        self.start_reviewed(2)
+        self.do_steps(3)
+        out = self.wv("review")
+        self.assertIn("1 files", out)
+        self.assertIn("confirming", out)
+        self.assertIn("final report", out)
+        self.assertNotIn("add them to the plan file", out)
+        self.assertIn("+++ b/f3.txt", self.review_file())
+        self.assertNotIn("+++ b/f2.txt", self.review_file())
+        for args in ((), ("--all",)):
+            out = self.wv("review", *args, rc=1)
+            self.assertIn("wv finish", out)
+            self.assertNotIn("Spawn", out)
+        self.assertNotIn("no review has seen", self.wv("finish"))
+
+    def test_no_confirming_review_when_nothing_changed(self):
+        self.start_reviewed(2)
+        out = self.wv("review")
+        self.assertIn("Nothing changed since the last review", out)
+        self.assertNotIn("Spawn", out)
+        self.assertNotIn("no review has seen", self.wv("finish"))
+
+    def test_the_confirming_review_waits_for_the_last_fix(self):
+        self.start_reviewed(2)
+        self.do_steps(3)
+        self.apply(plan(*(step(n, f"f{n}.txt (new)") for n in range(1, 5))))
+        self.assertIn("step 4 is not done", self.wv("review", rc=1))
+        self.do_steps(4)
+        self.assertIn("2 files", self.wv("review"))
+
+    def test_commits_after_the_confirming_review_are_named_not_reviewed(self):
+        self.start_reviewed(2)
+        self.do_steps(3)
+        self.wv("review")
+        self.assertIn("Next: wv finish", self.do_steps(4))
+        self.assertIn("wv finish", self.wv("review", rc=1))
+        self.assertRegex(self.wv("finish"), r"TELL THE USER: 1 commit\(s\) no review has seen: \w+ feat: make part 4\n")
+
+    def test_finish_says_that_there_was_no_review(self):
+        self.start(plan(step(1, "f1.txt (new)")))
+        self.do_steps(1)
+        self.assertRegex(self.wv("finish"), r"TELL THE USER: no review .*1 commit\(s\) no review has seen")
+
+    def test_a_rewritten_history_counts_as_not_reviewed(self):
+        self.start_reviewed(2)
+        git(self.repo, "commit", "-q", "--amend", "-m", "feat: another text")
+        self.assertRegex(self.wv("finish"), r"TELL THE USER: .*rewritten.*2 commit\(s\) no review has seen")
+
+    def test_commits_of_the_base_branch_are_not_the_run_s(self):
+        self.start_reviewed(1)
+        git(self.repo, "switch", "-q", "main")
+        self.put("other.txt")
+        git(self.repo, "add", "other.txt")
+        git(self.repo, "commit", "-q", "-m", "feat: of somebody else")
+        git(self.repo, "switch", "-q", "feat/demo")
+        git(self.repo, "merge", "-q", "--no-ff", "main", "-m", "chore: merge main")
+        out = self.wv("finish")
+        self.assertRegex(out, r"1 commit\(s\) no review has seen: \w+ chore: merge main\n")
+
+    def test_the_next_step_that_is_printed_is_the_one_that_works(self):
+        self.start(plan(step(1, "f1.txt (new)")))
+        self.assertIn("Next: wv review", self.do_steps(1))
+        self.assertIn("Next: wv review", self.wv("next"))
+        self.wv("review")
+        self.assertIn("Next: wv finish", self.wv("next"), "the review has seen everything")
+        self.assertIn("Next: wv review", self.do_steps(2))
+        self.wv("review")
+        self.assertIn("Next: wv review (the confirming one", self.do_steps(3))
+        self.assertIn("wv review (the confirming one", self.note())
+        self.wv("review")
+        self.assertIn("Next: wv finish", self.wv("next"))
+        self.assertIn("Next: wv finish", self.do_steps(4))
+        self.assertIn("wv finish", self.note())
+        self.assertNotIn("wv review", self.note())
 
 
 if __name__ == "__main__":
