@@ -28,7 +28,7 @@ The kit was attacked on purpose, by its own new procedure: suspected holes were 
 - The secret scan missed `OPENAI_API_KEY = "…"`, keys in JSON, encrypted private keys, GitHub fine-grained, GitLab, Stripe and npm tokens, every file with a non-ASCII name, everything under `diff.noprefix`, and a large file that was deleted after `git add`.
 - Guard: commands behind `timeout`, `nice`, `xargs`, a line continuation, a here-string, `echo … | bash` or a git alias were not judged. `rm -rf .git`, `find -delete`, `git checkout <changed file>`, `cat .en*` and `git show HEAD:.env` passed. So did `vf; git commit`, which commits whatever the verdict is.
 - Guard: `vf || true` and `vf; echo done` passed, so a failed check looked like success. They are blocked now, in PowerShell too; `vf || echo FAIL` and `vf; echo "exit $?"` pass.
-- Guard: after `git switch -` or `git checkout <branch>` the branch was looked up in the directory the guard ran in, not in the repository of the command, so a commit on `main` could pass.
+- Guard: `git switch @{-1}` was not recognised as a switch back, and after `git switch -` or `git checkout <branch>` the branch was looked up in the directory the guard ran in, not in the repository of the command, so a commit on `main` could pass.
 - An option such as `push:main - no` under the header `Approvals` recorded an approval.
 - `./a.py` and `a.py` counted as two files, so two subagents could get the same one. A plan changed during a wave kept the old steps running.
 - A crash of the guard let the command through; now it asks. A config with a BOM or a block of the wrong type no longer switches settings off or stops `nt` and the git hooks.
@@ -38,9 +38,10 @@ The kit was attacked on purpose, by its own new procedure: suspected holes were 
 - `wv show` works before `pl apply`. After `wv finish` the task note no longer sends the next session back to the review.
 - `ruff check .` in a project no longer reports (and with `--fix` rewrites) the files of the kit: 119 findings in a small project.
 - `pl check` WARNs when the branch starts from another one that is not merged, and gives the `Base:` line. Before, `/auto` found that out after the first wave, and `wv done` sent the work back to a subagent that had done nothing wrong.
+- Branches whose names differ only by accents, such as `feat/tìm` and `feat/tím`, shared one note and one plan. A name with letters outside ASCII now gets a short hash in its file names ([keeping-notes](docs/reference.md#keeping-notes)); ASCII names keep their files.
 - Text with line breaks could forge an entry in `decisions.md` or tick a step. `nt` writes LF on Windows.
 
-**Migration:** run `install.py` with your usual flags and restart Claude Code. Two things may stop you that did not before: a plan whose `Tests:` name tests nobody wrote, and a commit with a key in `notes/`.
+**Migration:** run `install.py` with your usual flags and restart Claude Code. Two things may stop you that did not before: a plan whose `Tests:` name tests nobody wrote, and a commit with a key in `notes/`. If a branch with an accented name is open, its note and plan are not found under the new file name: `nt task --goal "…"` on the branch prints the new name; move the content of the old `.md` there and rename the old `.plan.md` to match. Check whose content it is first, since two branches may have written to the same file.
 
 ## 0.7.0
 

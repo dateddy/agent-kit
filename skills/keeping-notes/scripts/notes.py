@@ -22,11 +22,13 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import re
 import secrets
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 OK, BLOCK, WARN = 0, 1, 2
@@ -92,7 +94,13 @@ def one_line(text: str | None) -> str | None:
 
 
 def slug(branch: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]+", "-", branch.replace("/", "--")).strip("-")
+    """The file name of a branch's note. Must match slug() in scripts/akcore.py, which says why there is a hash."""
+    branch = unicodedata.normalize("NFC", branch)  # macOS may spell an accent as two characters
+    s = re.sub(r"[^A-Za-z0-9._-]+", "-", branch.replace("/", "--")).strip("-")
+    if branch.isascii():
+        return s
+    digest = hashlib.sha256(branch.encode("utf-8", "replace")).hexdigest()[:8]
+    return f"{s}-{digest}".lstrip("-")
 
 
 # ---------------------------------------------------------------- task note model
@@ -149,9 +157,11 @@ def load_note(base: Path, branch: str) -> Note | None:
 
 def all_notes(base: Path) -> list[Note]:
     """Every task note, by file name. tasks/ also holds the plans (<branch>.plan.md), which are not notes, and may hold a
-    `.md` without a branch that `sync` wrote up to 0.6.0 because it took the plans for notes."""
+    `.md` without a branch that `sync` wrote up to 0.6.0 because it took the plans for notes. A note under another name than
+    its branch's (the accented branches up to 0.7.0) counts only while the right file is missing: `sync` would save it over that."""
     files = sorted(p for p in (base / "tasks").glob("*.md") if not p.name.endswith(".plan.md"))
-    return [n for n in (Note.parse(p.read_text(encoding="utf-8")) for p in files) if n.branch]
+    notes = [(p, Note.parse(p.read_text(encoding="utf-8"))) for p in files]
+    return [n for p, n in notes if n.branch and (p.name == task_path(base, n.branch).name or not task_path(base, n.branch).exists())]
 
 
 def save_note(base: Path, n: Note) -> None:

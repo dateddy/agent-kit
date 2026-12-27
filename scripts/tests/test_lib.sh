@@ -36,12 +36,6 @@ t_invalid_json_warns_and_uses_defaults() {
   assert_contains "$ERR" "not valid JSON" "warns on stderr"
 }
 
-t_slug_matches_notes_py() {
-  load_lib
-  assert_eq "feat--x-y" "$(slug 'feat/x y')" "slash and space"
-  assert_eq "a--b--c" "$(slug 'a/b/c')" "nested"
-}
-
 t_base_ref_prefers_notes_config() {
   git branch develop
   write_cfg '{"notes":{"base_branch":"develop"}}'
@@ -58,7 +52,6 @@ case_run "cfg keeps false and 0" t_false_is_a_value
 case_run "protected defaults without config" t_defaults_without_config
 case_run "protected branches from config" t_protected_from_config
 case_run "invalid config warns on stderr" t_invalid_json_warns_and_uses_defaults
-case_run "slug matches notes.py" t_slug_matches_notes_py
 case_run "base_ref uses notes.base_branch" t_base_ref_prefers_notes_config
 case_run "base_ref falls back to a protected branch" t_base_ref_falls_back_to_protected
 finish

@@ -786,8 +786,8 @@ class Judge:
             elif not target:
                 target = a
         where = self.cwd if self.cwd_known and os.path.isdir(self.cwd) else None  # not the directory the guard itself runs in
-        if target == "-":
-            target = git(["rev-parse", "--abbrev-ref", "@{-1}"], where)[1].strip() or target
+        if target == "-" or re.fullmatch(r"@\{-\d+\}", target):  # `-` is short for `@{-1}`
+            target = git(["rev-parse", "--abbrev-ref", "@{-1}" if target == "-" else target], where)[1].strip() or target
         if new:
             self.branch = new
         elif detach:
