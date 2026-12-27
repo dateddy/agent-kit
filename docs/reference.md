@@ -297,6 +297,7 @@ Rules in `AGENTS.md` and `SKILL.md` are advice the model can ignore. The guards 
 | `branch -D` where every operand is a local branch whose upstream `git branch -vv` shows as `[origin/x: gone]` (what `/clean_gone` deletes); never a protected branch, never `-r`, not under `guards.destructive=block` | allow | |
 | `verify.py`, `vf` or `verify.sh` piped into another command. `> log`, `\|\|`, a pipe into `tail`, `tee` or `cat` at the end of the line, and `set -o pipefail` pass | BLOCK | |
 | `vf; git commit` or `vf \|\| true` followed by `git commit` or `git push`: it does not wait for the verdict. `vf && git commit` passes, in PowerShell `vf; if ($?) { … }` | BLOCK | |
+| `vf \|\| true`, `vf; echo done`: the line ends in success although `vf` failed, and nothing else runs or shows the exit code. `vf \|\| echo FAIL`, `vf; echo "exit $?"` and `vf; git status` pass | BLOCK | |
 | `git stash`, `switch`, `reset`, …, `git add .` and `git commit -a` in a subagent while two or more steps run | BLOCK | |
 | Writing the file that holds the approvals, or running the hook that writes it by hand | BLOCK | |
 | Changing the guards' own files and settings; writing in `.git/` (except `info/exclude` and lock files) | ask | `fs.ask_write` |
@@ -338,7 +339,7 @@ A guard that fails on a call (a bug, not a decision) asks you instead of letting
 
 `FAILURES.md` records every mistake the agent made that you corrected: date, what happened, root cause, **the control that now prevents it**; `AGENTS.md` asks for a computational control (a script or hook) before a new instruction line.
 
-- The guards read the command text; they are not a sandbox. They do not follow aliases, a variable set by a program (`read x`, `eval "$(…)"`), shell functions, scripts, `git pull` (which can fast-forward), the output of `$(...)`, `xargs` or `find -exec`, programs that write files themselves (`curl -o`, `tar -C`, `python -c`), or `GIT_CONFIG_*` / `--config-env` for `core.hooksPath`. `vf || true` is not blocked. `pre-push` is the backstop for what reaches the remote; for OS-level enforcement use Claude Code's sandbox.
+- The guards read the command text; they are not a sandbox. They do not follow aliases, a variable set by a program (`read x`, `eval "$(…)"`), shell functions, scripts, `git pull` (which can fast-forward), the output of `$(...)`, `xargs` or `find -exec`, programs that write files themselves (`curl -o`, `tar -C`, `python -c`), or a `vf` whose exit code gets lost in other ways than the ones in the table (`vf; ls`). `pre-push` is the backstop for what reaches the remote; for OS-level enforcement use Claude Code's sandbox.
 - `verify.sh --hook` runs its stages whenever Claude finishes a turn on a branch that differs from the base; switch stages off for slow suites. The scope check needs a plan; a lite-path change has none and is skipped.
 - The steps of a wave share one work tree. Two steps that change the same behaviour through different files can both pass their own tests and fail together; `wv done` finds that when it runs the tests, not before.
 - In a wave of one step the subagent can commit by itself although it is told not to; `wv done` accepts that commit, and the full `vf` of the last wave still checks it.

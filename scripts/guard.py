@@ -594,6 +594,7 @@ class Judge:
                 self.record(Decision("ask", f"Commands nested more than {MAX_DEPTH} levels deep (bash -c, eval): the guard does not look into them."))
             return
         segs = seg_ops(cmd, ps)
+        errexit, pipefail = self.errexit, self.pipefail
         for k, (words, redirs, op) in enumerate(segs):
             if ps:
                 raw = [self.ps_expand(w) for w in words]
@@ -636,13 +637,16 @@ class Judge:
             for values in self.combinations([*words, *(t for _, t in redirs)]):
                 self.check_segment(depth, expand_words(words, values), op, [(o, expand_vars(t, values)) for o, t in redirs])
 
+        if loses_verdict(statements(cmd, ps), ps, errexit, pipefail):
+            self.record(guard_lost_verdict())
+
     def follow_verdict(self, segs: list, k: int) -> None:
         """`vf; git commit` commits whatever the verdict is. self.unjudged: a verify ran and nothing has looked at its exit code yet."""
         words, _, op = segs[k]
         if words[:1] == ["set"] and any(re.fullmatch(r"-[a-z]*e[a-z]*", x) for x in words[1:]):
             self.errexit = True
         w = strip_prefix(words)
-        if is_verify_command(w) and words[0] not in ("if", "elif", "while", "until", "!") and not {"--detect", "--help", "-h", "--edit", "--print-migrated-config"} & set(w):
+        if runs_checks(words, w):
             end = k
             while segs[end][2] in ("|", "|&") and end + 1 < len(segs):
                 end += 1
@@ -1398,6 +1402,101 @@ def is_verify_command(words: list[str]) -> bool:
     return False
 
 
+def runs_checks(words: list[str], w: list[str]) -> bool:
+    """The segment `words` (w: from its program on) runs the checks, and is not itself the condition that looks at the result."""
+    return is_verify_command(w) and words[0] not in ("if", "elif", "while", "until", "!") and not {"--detect", "--help", "-h", "--edit", "--print-migrated-config"} & set(w)
+
+
+def statements(cmd: str, ps: bool = False) -> list[tuple[list[str], str, bool]]:
+    """Commands of cmd as (words, operator after it, a group opens in front of it). Unlike seg_ops, the operator after `( ... )`
+    is the one that follows the bracket (`(vf) || true`), and shell comments are left out."""
+    out: list[tuple[list[str], str, bool]] = []
+    words: list[str] = []
+    opened = target = comment = False
+    for kind, text in [*(lex_ps(cmd) if ps else lex(cmd)), ("op", "")]:
+        if comment and text not in ("\n", ""):
+            continue
+        comment = False
+        if kind == "word":
+            comment = not ps and not target and text.startswith("#")
+            if not (target or comment):
+                words.append(text)
+            target = False
+        elif kind in ("redir", "redir_in"):
+            target = True
+        elif kind == "op":
+            target = False
+            if words:
+                out.append((words, text, opened))
+                words, opened = [], False
+            elif text in ("(", "{"):
+                opened = True
+            elif text and out and out[-1][1] in (")", "}") and not opened:
+                out[-1] = (out[-1][0], text, out[-1][2])
+    return out
+
+
+_CLOSERS = frozenset(("}", "fi", "done", "esac"))
+_CONTROL = frozenset(("if", "then", "else", "elif", "for", "while", "until", "do", "case", "select", "function"))
+_PRINTS = frozenset(("echo", "printf", "write-host", "write-output"))
+
+
+def loses_verdict(stmts: list[tuple[list[str], str, bool]], ps: bool, errexit: bool, pipefail: bool) -> bool:
+    """`vf || true`, `vf; echo done`: follow the line as if the checks had failed. True when all that still runs is commands that
+    succeed and say nothing about the failure, so that the line ends in exit 0. Anything else that runs, or a construct that is
+    not followed (if, loops, `&`), is no: `vf; git status` and `vf || echo FAIL` are ordinary."""
+    def program(words: list[str]) -> list[str]:
+        return ps_command(words) if ps else strip_prefix(words)
+
+    def pipeline_end(k: int) -> int:
+        while stmts[k][1] in ("|", "|&") and k + 1 < len(stmts):
+            k += 1
+        return k
+
+    def hides(start: int) -> bool:
+        k = pipeline_end(start)
+        op = stmts[k][1]
+        if op in (";", "\n") and errexit and (k == start or pipefail):
+            return False
+        failed = True
+        while k + 1 < len(stmts):
+            k += 1
+            words, after, opened = stmts[k]
+            if op not in (";", "\n", "&&", "||") or words[0].lower() in _CONTROL:
+                return False
+            if words[0] in _CLOSERS:
+                op = after
+                continue
+            if op == ("&&" if failed else "||"):  # does not run
+                if opened or words[0] == "{":
+                    return False
+                k = pipeline_end(k)
+                op = stmts[k][1]
+                continue
+            w = program(words) or words
+            prog = _base(w[0])
+            if after in ("|", "|&", "&"):
+                return False
+            if prog in _PRINTS:
+                text = re.sub(r"\$\(date[^()]*\)", "", " ".join(w[1:]))
+                if op == "||" or re.search(r"\$[\w?{(]|`", text):  # reports the failure, or shows a value
+                    return False
+            elif words[:2] in (["exit", "0"], ["return", "0"]) or w[:2] in (["exit", "0"], ["return", "0"]):
+                return True
+            elif prog not in ("true", ":", "$true"):
+                return False
+            failed, op = False, after
+        return not failed
+
+    for k, (words, _, _) in enumerate(stmts):
+        if words[0] == "set":
+            errexit = errexit or any(re.fullmatch(r"-[a-z]*e[a-z]*", x) for x in words[1:])
+            pipefail = pipefail or "pipefail" in words
+        elif runs_checks(words, program(words)) and hides(k):
+            return True
+    return False
+
+
 def keeps_verdict(rest: list[tuple[list[str], list[tuple[str, str]], str]]) -> bool:
     """rest: the segments after `vf |`. True when the end of the pipeline still shows the VERDICT line (tail, tee, cat keep
     the last line; head and grep may drop it) and nothing runs on the lost exit code (`vf | tail && git commit`)."""
@@ -1415,6 +1514,11 @@ def guard_verify_pipe() -> Decision:
     return _block("BLOCK: piping verify into another command hides its exit code (a FAIL looks like success). "
                   "Run it bare (its output is short), or end the line with `| tail -N`, which keeps the VERDICT line; "
                   "nothing may follow that with && or ||.")
+
+
+def guard_lost_verdict() -> Decision:
+    return _block("BLOCK: this line ends in success even when verify fails (`vf || true`, `vf; echo done`). "
+                  "Run verify as the last command; to go on after a FAIL, show its exit code: `vf; echo \"exit $?\"`.")
 
 
 def finalize(d: Decision) -> Decision:
