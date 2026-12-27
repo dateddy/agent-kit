@@ -33,7 +33,7 @@ Record each decision with `nt decide`. If an answer differs from the recommendat
 | What happens | Do |
 |---|---|
 | `wv done` BLOCKs | what its last line says. The third failure of a wave goes to the user |
-| exit 2, tests changed | read the listed lines. The step's Contract asks for it → `--tests-ok "<why>"`; it does not → back to the subagent |
+| exit 2, tests changed | read the listed lines. The step's Contract asked for every one of them before its subagent started → `--tests-ok "<why>"`, the one exit 2 that needs no yes from the user; the reason and the list go into the final report. Otherwise back to the subagent; never change the Contract to fit |
 | a subagent reports `BLOCKED` | plan wrong → fix the plan file, `pl apply` (finished steps stay ticked), `wv next`. Anything else → answer it with SendMessage |
 | a guard refused something | skip it; `wv finish` lists it for the user. Nothing else waits for it |
 | a new architecture decision turns up | finish the steps that do not depend on it, then ask |
@@ -41,7 +41,7 @@ Record each decision with `nt decide`. If an answer differs from the recommendat
 ## 4. Attack, fix, hand over
 1. `wv review`, then start `ak-reviewer` with the printed prompt. It tries to break the branch and reproduces what it finds.
 2. Findings become new steps at the end of the plan, independent ones side by side. Copy the finding into `Contract` and the test it names into `Tests`: the implementer writes that test first, sees it fail, then fixes the cause. `pl apply`, `wv next`, `wv done`.
-3. After fixes, `wv review` once more: it prints only what changed since the last review. Two rounds are the limit; what is left goes into the report.
-4. `wv finish`. Then report, 15 lines or fewer: what works now and how to try it, the VERDICT, what the attack found and which tests hold it now, every `TELL THE USER` line, what was put off, and the assumptions the user may want to change. The branch stays as it is: merging into a protected branch and pushing are the user's decision, unless they approved it or asked for it.
+3. After fixes, `wv review` once more: it prints only what changed since the last review. Two rounds of fixes are the limit. If the second one led to fixes, a last `wv review` confirms only those: its findings are no new steps, they go into the report. After it `wv review` refuses; no fixes, no confirming review.
+4. `wv finish`. Then report, 15 lines or fewer: what works now and how to try it, the VERDICT, what the attack found and which tests hold it now, every `TELL THE USER` line (with the commits no review has seen, and changed tests with reason and list), what was put off, and the assumptions the user may want to change. The branch stays as it is: merging into a protected branch and pushing are the user's decision, unless they asked for it or the last lines of `wv finish` name an approval for it.
 
 A new session goes on with `nt brief`, then `wv next`.

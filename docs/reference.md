@@ -15,7 +15,7 @@ Details for people who already installed the kit. Installation, upgrade and trou
 
 ## Conventions
 
-**Exit codes (every script):** `0` OK → continue · `2` WARN → show you the warning and the next command, continue only after your explicit yes · `1` BLOCK → stop, fix the cause, re-run, never bypass.
+**Exit codes (every script):** `0` OK → continue · `2` WARN → show you the warning and the next command, continue only after your explicit yes (one exception: [`wv done --tests-ok`](#auto-runs) in an auto run) · `1` BLOCK → stop, fix the cause, re-run, never bypass.
 
 | You type | Mode |
 |---|---|
@@ -94,7 +94,7 @@ Other headings and prose may surround the contract; only the fields are checked.
 | `ak-implementer` | Sonnet, or the step's `Agent:` | one step: its tests, then its code. Leaves the check and the commit to `wv done`; may commit its own files by name |
 | `ak-reviewer` | Opus | tries to break the branch and reproduces what it finds. Changes nothing in the repository |
 
-**Attack, fix, test.** Each finding of the reviewer becomes a new step of the plan. The test it names is written first and seen to fail, then the cause is fixed; a second review looks only at the fixes. Outside an auto run the skill [`attack`](#attack) does the same.
+**Attack, fix, test.** Each finding of the reviewer becomes a new step of the plan. The test it names is written first and seen to fail, then the cause is fixed; a second review looks only at the fixes. Fixes made after the second review get one confirming review; its findings go into the final report instead of into new steps, so the run always ends. Outside an auto run the skill [`attack`](#attack) does the same.
 
 **Waves.** A step waits for the steps in `Needs:` and for every earlier step that lists one of its files, whatever `Needs:` says. All steps that wait for nothing form a wave, at most `waves.max_parallel`. A plan without `Needs:` is linear: every wave has one step.
 
@@ -103,9 +103,9 @@ Other headings and prose may surround the contract; only the fields are checked.
 | `wv show` | Prints the waves, also of a plan that is not applied yet |
 | `wv next` | Starts the next wave and prints the subagents to start, each with its prompt. Prints a running wave again. BLOCKs on a protected branch |
 | `wv done` | Formats the changed Python files, runs `vf --affected` (the full `vf` for the last wave, or when no test covers the change), makes one commit per step, ticks the steps, starts the next wave |
-| `wv done --tests-ok "why"` | The same after `PASS WITH TEST CHANGES`, when the plan asks for the change. The reason and the list go into the final report |
-| `wv review` | Writes the plan and the whole diff (up to about 100k tokens) to `.agentkit/state/review.md` for the reviewer; the second time only what changed since the first (`--all`: everything) |
-| `wv finish` | Commits, assumptions, notes and what was put off. Runs `vf` again if anything changed since the last full run |
+| `wv done --tests-ok "why"` | The same after `PASS WITH TEST CHANGES`, allowed without asking you only when the Contract of the step asked for the change before its subagent started. The reason and the whole list go into the final report |
+| `wv review` | Writes the plan and the whole diff (up to about 100k tokens) to `.agentkit/state/review.md` for the reviewer; after the first time only what changed since the last one (`--all`: everything). The third is the confirming review: it waits until every step is done, and after it `wv review` BLOCKs and points to `wv finish` |
+| `wv finish` | Commits, assumptions, notes, the commits no review has seen, and what was put off. Names a `merge:` or `push:` [approval](#approvals) that you gave in this session and that has not expired; without a session id (`CLAUDE_CODE_SESSION_ID`) it counts none. Runs `vf` again if anything changed since the last full run |
 | `wv stop` | Gives up the running wave; files and ticks stay |
 
 When a wave fails, nothing is committed. `wv done` names the step it suspects: the first time the same subagent gets the output back, the second time a new one on Opus, the third time you are asked. The steps of a wave share one work tree. While two or more run, git commands that change it for everyone (`stash`, `switch`, `reset`, …) are blocked in subagents, and so is a commit that would take the files of the others (`git add .`, `git commit -a`); `git commit -m "…" -- <own files>` passes. When a step of the plan changes while a wave runs, `wv next` starts it again.
@@ -317,7 +317,7 @@ Rules in `AGENTS.md` and `SKILL.md` are advice the model can ignore. The guards 
 | `lint` | `ruff check` and `ruff format --check` | any violation or unformatted file |
 | `typecheck` | mypy, pyright, `tsc`, … when the project configures it | a type error |
 | `tests` | `pytest --cov --cov-report=xml:<verify.coverage_xml>` | a test fails; none collected is a SKIP unless `verify.tests` is `true` |
-| `integrity` | the diff of the test files | never; a test that is deleted, moved away or renamed so that it no longer runs, a new `skip` or a removed assertion gives `PASS WITH TEST CHANGES (exit 2)`: the agent must ask you. Changes in earlier commits of the branch are listed on every run and on the push, without exit 2 (`--since <commit>` judges them too) |
+| `integrity` | the diff of the test files | never; a test that is deleted, moved away or renamed so that it no longer runs, a new `skip` or a removed assertion gives `PASS WITH TEST CHANGES (exit 2)`: the agent must ask you (in an auto run not when the step's Contract asked for it: `wv done --tests-ok`). Changes in earlier commits of the branch are listed on every run and on the push, without exit 2 (`--since <commit>` judges them too) |
 | `diff-cover` | coverage of the **changed lines only** against the base branch | below `fail_under` (default 90); skipped when tests failed. A changed Python file that no test imports counts as uncovered (the output says `No test imports: …`, also when the tested lines of a big branch keep the total above `fail_under`), and so do new files that are not committed yet. Files left out by the project's coverage settings (`omit`, `source`, `include`) stay out |
 | `scope` | the test names of the due steps ([plans](#plans)); changed files against the `Files:` of plan steps **1..active**, the ticked ones and the ones subagents are working on. The Stop hook accepts the files of every step | `Out-of-plan file: X.` A file passes if a decision logged on this branch names its full path (`nt decide --topic scope --text "src/x.py: needed by step 1"`). Compared with the plan's `Base:` branch when it has one. Skipped without a plan (lite path) |
 

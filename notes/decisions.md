@@ -259,3 +259,7 @@ Why: The user wants them tracked on their machine only.
 ## D-c1d4 · 2026-12-27 · workflow · feat/auto-orchestration
 The kit makes and removes worktrees itself: wt new copies the uncommitted Claude Code settings into the new folder and refuses a base without the kit's scripts; wt done runs only after the merge and refuses while a commit, an uncommitted change or an ignored file would be lost. It never merges.
 Why: git worktree add leaves .claude/settings.local.json behind, so the guards were off there without a word; git worktree remove deletes ignored files the same way. The user asked for both commands on 2026-12-27.
+
+## D-956b · 2026-12-27 · workflow · fix/auto-trial-findings
+/auto: after the two reviews of D-72e8 the last fixes get one confirming review of only that diff; its findings go into the final report, not into new steps, and wv review refuses after it. wv done --tests-ok is the only exit 2 that needs no yes from the user: in an auto run, when the step's Contract asked for the test change before its subagent started; reason and list go into the final report.
+Why: In the first real run a fix made after a review caused a bug itself, and AGENTS.md contradicted the skill about exit 2. A run has to end by itself.

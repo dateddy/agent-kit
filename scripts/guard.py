@@ -2102,6 +2102,14 @@ def load_grants(top: str, session: str) -> list[str]:
     return [e["grant"] for e in _entries(top) if not session or not e.get("session") or e["session"] == session]
 
 
+def session_grants(top: str, session: str) -> list[str]:
+    """The approvals the user gave in exactly this session; without a session id none, because nothing shows whose they are."""
+    try:
+        return [e["grant"] for e in _entries(top) if session and e.get("session") == session]
+    except (TypeError, ValueError, OverflowError):  # a time that is not a number
+        return []
+
+
 def grant_covers(grants: list[str], wanted: str, top: str) -> bool:
     kind, _, value = wanted.partition(":")
     for g in grants:
