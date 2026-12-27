@@ -335,8 +335,8 @@ def current_branch(dir: Optional[str] = None) -> str:
     return out if rc == 0 else ""
 
 
-def branch_exists(name: str) -> bool:
-    return git(["rev-parse", "--verify", "-q", f"refs/heads/{name}"])[0] == 0
+def branch_exists(name: str, cwd: Optional[str] = None) -> bool:
+    return git(["rev-parse", "--verify", "-q", f"refs/heads/{name}"], cwd)[0] == 0
 
 
 class _Num(float):
@@ -785,13 +785,14 @@ class Judge:
                 pass
             elif not target:
                 target = a
+        where = self.cwd if self.cwd_known and os.path.isdir(self.cwd) else None  # not the directory the guard itself runs in
         if target == "-":
-            target = git(["rev-parse", "--abbrev-ref", "@{-1}"])[1].strip() or target
+            target = git(["rev-parse", "--abbrev-ref", "@{-1}"], where)[1].strip() or target
         if new:
             self.branch = new
         elif detach:
             self.branch = ""
-        elif target and (sub == "switch" or branch_exists(target)):
+        elif target and (sub == "switch" or branch_exists(target, where)):
             self.branch = target
 
     # ---- fs rules (1b): writes outside the repo, protected files, cd tracking
