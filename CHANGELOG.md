@@ -29,6 +29,7 @@ The kit was attacked on purpose, by its own new procedure: suspected holes were 
 - Guard: commands behind `timeout`, `nice`, `xargs`, a line continuation, a here-string, `echo … | bash` or a git alias were not judged. `rm -rf .git`, `find -delete`, `git checkout <changed file>`, `cat .en*` and `git show HEAD:.env` passed. So did `vf; git commit`, which commits whatever the verdict is.
 - Guard: `vf || true` and `vf; echo done` passed, so a failed check looked like success. They are blocked now, in PowerShell too; `vf || echo FAIL` and `vf; echo "exit $?"` pass.
 - Guard: `git switch @{-1}` was not recognised as a switch back, and after `git switch -` or `git checkout <branch>` the branch was looked up in the directory the guard ran in, not in the repository of the command, so a commit on `main` could pass.
+- Guard: `git switch feat/x && git switch - && git commit` on `main` passed, because `-` was looked up in the history from before the command.
 - An option such as `push:main - no` under the header `Approvals` recorded an approval.
 - `./a.py` and `a.py` counted as two files, so two subagents could get the same one. A plan changed during a wave kept the old steps running.
 - A crash of the guard let the command through; now it asks. A config with a BOM or a block of the wrong type no longer switches settings off or stops `nt` and the git hooks.

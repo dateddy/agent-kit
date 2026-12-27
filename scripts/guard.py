@@ -555,6 +555,7 @@ class Judge:
         self.cwd = self.cwd0
         self.cwd_known = True
         self._repo: Optional[RepoInfo] = None
+        self.left: list[str] = []  # the branches this command line has switched away from, the last one at the end
         self._branch_dir = self.cwd0  # the directory whose repository self.branch belongs to
         self._rules: Optional[FsRules] = None
         self.first_block: Optional[Decision] = None
@@ -762,7 +763,7 @@ class Judge:
         """The branch git commands are judged on: self.branch, looked up again when a `cd` went to another repository."""
         if self.cwd_known and self.cwd != self._branch_dir and os.path.isdir(self.cwd):
             if RepoInfo(self.cwd).top != RepoInfo(self._branch_dir).top:
-                self.branch = current_branch(self.cwd)
+                self.branch, self.left = current_branch(self.cwd), []
             self._branch_dir = self.cwd
         return self.branch
 
@@ -786,13 +787,20 @@ class Judge:
             elif not target:
                 target = a
         where = self.cwd if self.cwd_known and os.path.isdir(self.cwd) else None  # not the directory the guard itself runs in
-        if target == "-" or re.fullmatch(r"@\{-\d+\}", target):  # `-` is short for `@{-1}`
-            target = git(["rev-parse", "--abbrev-ref", "@{-1}" if target == "-" else target], where)[1].strip() or target
+        back = 1 if target == "-" else int(target[3:-1]) if re.fullmatch(r"@\{-\d+\}", target) else 0  # `-` is short for `@{-1}`
+        if back and not new and back <= len(self.left):  # a branch that this command line itself has left
+            target = self.left[-back]
+            detach = detach or not target
+        elif back:
+            target = git(["rev-parse", "--abbrev-ref", f"@{{-{back - len(self.left)}}}"], where)[1].strip() or target
+        known = sub == "switch" or branch_exists(target, where)
+        if new or detach or target and (known or git(["rev-parse", "--verify", "-q", target + "^{commit}"], where)[0] == 0):
+            self.left.append(self.branch)
         if new:
             self.branch = new
         elif detach:
             self.branch = ""
-        elif target and (sub == "switch" or branch_exists(target, where)):
+        elif target and known:
             self.branch = target
 
     # ---- fs rules (1b): writes outside the repo, protected files, cd tracking

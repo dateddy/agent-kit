@@ -1704,6 +1704,18 @@ class AttackTests(unittest.TestCase):
         self.kinds("ask", "git switch @{-2} && git commit -m x")
         self.kinds("allow", "git switch - && git commit -m x", "git switch @{-1} && git commit -m x", "git switch @{-99} && git commit -m x")
 
+    def test_the_branch_after_switching_there_and_back_in_one_line(self):
+        self.git("switch", "-q", "feat/x")
+        self.git("switch", "-q", "main")  # before each command: on main, and git's own @{-1} is feat/x
+        self.kinds("ask", "git switch feat/x && git switch - && git commit -m x", "git checkout feat/x && git checkout - && git commit -m x",
+                   "git switch feat/x; git switch @{-1}; git commit -m x", "git switch -c feat/n && git switch - && git commit -m x",
+                   "git switch --detach && git switch - && git commit -m x", "git checkout HEAD~0 && git checkout - && git commit -m x",
+                   "git switch feat/x && git switch -c feat/n && git switch @{-2} && git commit -m x",
+                   "git switch feat/x && git switch - && git switch - && git switch - && git commit -m x", branch="main")
+        self.kinds("allow", "git switch - && git commit -m x", "git switch feat/x && git switch @{-2} && git commit -m x",
+                   "git switch feat/x && git switch - && git switch - && git commit -m x", "git switch feat/x && git commit -m x",
+                   "git switch -c feat/n && git switch -c feat/m && git switch - && git commit -m x", branch="main")
+
     def test_checkout_looks_for_the_branch_in_the_judged_repository(self):
         """`release/only-here` exists there and not in the repository the tests run in."""
         self.git("branch", "release/only-here", "main")
