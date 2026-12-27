@@ -1652,6 +1652,29 @@ class AttackTests(unittest.TestCase):
                    "vf > log; rc=$?; [ $rc = 0 ] && git commit -m x", "git commit -m x; vf", "vf --detect; git commit -m x",
                    "vf --print-migrated-config > x.json; git commit -m x")
 
+    def test_a_line_that_reports_success_whatever_the_verdict(self):
+        self.kinds("block", "vf || true", "vf; echo done", "vf || :", "vf || exit 0", "vf; true", "vf; exit 0", "vf\necho done", "vf > log 2>&1; echo done",
+                   "vf > log 2>&1 || true", "vf || true; echo done", "vf && echo ok || true", "vf && echo ok; echo done", "vf && git commit -m x; echo done",
+                   "cd sub && vf || true", "(cd sub && vf) || true", "{ vf; } || true", "(vf; echo done)", "out=$(vf); echo done", "bash -c 'vf || true'",
+                   "timeout 600 python .agentkit/scripts/verify.py; echo done", "vf | tail -3; echo done", "vf; printf 'done\\n'", 'vf; echo "done $(date)"',
+                   "if [ -f x ]; then vf; echo done; fi", "vf || /bin/true", "set -e; vf || true", "set -e; vf | tail -3; echo done",
+                   "vf # the full run\necho done", "vf || { true; }", "vf ||\n  true", "git status; vf; echo done")
+        self.kinds("allow", "vf", "vf || echo FAIL", "vf && echo ok", "vf && echo PASS || echo FAIL", "vf || { echo FAIL; exit 1; }", "vf || exit 1", "vf || false",
+                   'vf; echo "exit $?"', "vf; echo $?", "vf > log; rc=$?; echo done; exit $rc", "vf | tee log; echo ${PIPESTATUS[0]}", 'out=$(vf); echo "$out"',
+                   "set -e\nvf\necho done", "set -eo pipefail; vf | tail -3; echo done", "vf; git status", "vf > log; tail -5 log", "vf --affected; echo ---; git status",
+                   "if vf; then echo ok; else echo no; fi", "if cd sub && vf; then echo ok; fi", "if (vf); then echo ok; fi", "if ! vf; then echo no; fi; echo done",
+                   "until vf; do echo again; done", "if [ -f x ]; then vf; else echo skipped; fi", "for i in 1 2; do vf; done", "vf && { echo a; echo b; }",
+                   "vf && (echo a; echo b)", "vf & echo started", "vf > log 2>&1 &\necho $!", "vf --detect; echo done", "vf --help || true", "echo start; vf",
+                   "grep -r x . || true", "rm -f x || true; vf", "echo 'vf || true'", "git commit -m 'vf; echo done'",
+                   "vf # try again; echo done", "case $x in a) vf;; b) echo b;; esac")
+        self.assertIn('vf; echo "exit $?"', judge("vf || true", "feat/x").message)
+
+    def test_a_line_that_reports_success_in_powershell(self):
+        self.kinds("block", "vf; echo done", "vf; Write-Host 'done'", "vf\nWrite-Output done", "vf || $true", "vf; exit 0", "python .agentkit/scripts/verify.py; Write-Host done",
+                   "if (Test-Path x) { vf }; echo done", ps=True)
+        self.kinds("allow", "vf", "vf; $LASTEXITCODE", "vf; echo $LASTEXITCODE", 'vf; Write-Host "exit $LASTEXITCODE"', "vf; if ($?) { echo ok }", "vf; echo $?", "vf || echo FAIL",
+                   "if (Test-Path x) { vf } else { echo skipped }", "vf; exit $LASTEXITCODE", "$out = vf; echo $out", "Get-Item x; echo done", ps=True)
+
     def test_the_git_hooks_switched_off_by_a_variable(self):
         self.kinds("block", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=x git commit -m x", "git --config-env=core.hooksPath=X commit -m x",
                    "HUSKY=0 git commit -m x", "SKIP=ruff git commit -m x", "export HUSKY=0; git commit -m x", "env HUSKY=0 git push")
@@ -1680,6 +1703,18 @@ class AttackTests(unittest.TestCase):
         self.addCleanup(self.git, "switch", "-q", "main")
         self.kinds("ask", "git switch @{-2} && git commit -m x")
         self.kinds("allow", "git switch - && git commit -m x", "git switch @{-1} && git commit -m x", "git switch @{-99} && git commit -m x")
+
+    def test_the_branch_after_switching_there_and_back_in_one_line(self):
+        self.git("switch", "-q", "feat/x")
+        self.git("switch", "-q", "main")  # before each command: on main, and git's own @{-1} is feat/x
+        self.kinds("ask", "git switch feat/x && git switch - && git commit -m x", "git checkout feat/x && git checkout - && git commit -m x",
+                   "git switch feat/x; git switch @{-1}; git commit -m x", "git switch -c feat/n && git switch - && git commit -m x",
+                   "git switch --detach && git switch - && git commit -m x", "git checkout HEAD~0 && git checkout - && git commit -m x",
+                   "git switch feat/x && git switch -c feat/n && git switch @{-2} && git commit -m x",
+                   "git switch feat/x && git switch - && git switch - && git switch - && git commit -m x", branch="main")
+        self.kinds("allow", "git switch - && git commit -m x", "git switch feat/x && git switch @{-2} && git commit -m x",
+                   "git switch feat/x && git switch - && git switch - && git commit -m x", "git switch feat/x && git commit -m x",
+                   "git switch -c feat/n && git switch -c feat/m && git switch - && git commit -m x", branch="main")
 
     def test_checkout_looks_for_the_branch_in_the_judged_repository(self):
         """`release/only-here` exists there and not in the repository the tests run in."""
