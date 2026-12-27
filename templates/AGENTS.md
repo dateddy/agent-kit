@@ -38,7 +38,7 @@ Short names used below (run with `python`; paths relative to `.agentkit/`):
 - When it took you 3 or more tries to find the right way with this environment or a tool, or the user corrects a wrong claim you made about the repo: add one line to `notes/knowledge.md` (`- <fact>; <right way> (verified YYYY-MM-DD: <command or evidence>)`) and say so in one line in your reply. Never record bugs (their cause goes in the fix commit), decisions (`nt decide`) or your own mistakes (FAILURES.md) there.
 
 ## Scripts decide, you write
-- Exit codes: 0 OK · 2 WARN → show the user and wait for yes · 1 BLOCK → fix and re-run. Never bypass a BLOCK.
+- Exit codes: 0 OK · 2 WARN → show the user and wait for yes · 1 BLOCK → fix and re-run. Never bypass a BLOCK. The only exception, also to Work 3 and 4: in an `/auto` run, `wv done --tests-ok "<why>"` needs no yes when the step's Contract asked for that test change before its subagent started; the reason and the list go into the final report.
 - Destructive or irreversible commands (reset --hard, force push, deleting branches/files, dropping stashes): quote the exact command and wait for an explicit yes. With the guards installed (`install.py --guards`) `guard-git.sh` enforces this: it asks the user, and blocks a force push to a protected branch.
 - Writing, editing or deleting files outside the repo: state the absolute path and wait for the user's yes.
 

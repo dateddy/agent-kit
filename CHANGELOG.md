@@ -34,6 +34,7 @@ The kit was attacked on purpose, by its own new procedure: suspected holes were 
 - `rmap`, `run` and `nt` print paths with forward slashes on Windows: Git Bash drops the backslashes of a pasted path. Two `run`s in the same second no longer write one log.
 - An upgrade refreshes a `CLAUDE.md` nobody edited, and says so when an edited one lacks the new commands.
 - `/auto`: fixes made after the second review were never reviewed. They now get one confirming review, whose findings go into the report and not into new steps; `wv finish` names the commits no review has seen ([auto runs](docs/reference.md#auto-runs)).
+- `AGENTS.md` told the agent to wait for your yes on every exit 2, the skill `auto` did not. `AGENTS.md` now names the one exception: `wv done --tests-ok` in an auto run, when the step's Contract asked for the test change before the subagent started. The report lists every changed test; before, it stopped at 10 without a word.
 - `wv next`, `wv done` and the task note name the step that is really next, instead of always `wv review`.
 - `wv finish` names an approval for a merge or a push that you gave in this session, instead of always saying that you have to ask for it.
 - `wv show` works before `pl apply`. After `wv finish` the task note no longer sends the next session back to the review.

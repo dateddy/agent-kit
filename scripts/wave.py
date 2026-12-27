@@ -4,7 +4,8 @@
   wave.py show               the waves of the plan (changes nothing)
   wave.py next               start the next wave and print the subagents to spawn; prints a running wave again
   wave.py done               every subagent of the wave has reported: format, vf, one commit per step, tick, next wave
-       --tests-ok "WHY"      tests were removed or weakened because the plan asks for it; WHY goes into the final report
+       --tests-ok "WHY"      tests were removed or weakened because the step's Contract already asked for it; WHY and the
+                             list go into the final report
   wave.py review             write the plan and the branch's diff to one file for the reviewer; after the first time only what
        --all                 changed since the last (--all: everything again). Two reviews, then one confirming pass over the
                              last fixes, whose findings go into the report; after that it refuses
@@ -266,14 +267,14 @@ def cmd_done(a, r: Run) -> int:
     if rc == 2 and "NOTHING VERIFIED" in out:
         notes.append(f"wave {r.state['wave']}: no lint, type or test command ran, so nothing was verified")
     elif rc == 2:
-        found = [x.strip() for x in out.splitlines() if re.match(r"\s+(test file (DELETED|MOVED)|test REMOVED|skip/xfail ADDED|assertion REMOVED)", x)]
+        found = verify.test_changes(r.root, r.state.get("base") or "HEAD")  # all of them: vf prints the last few only
         if not a.tests_ok:
-            print("\n".join(found[:20]))
-            print("WARN: tests were removed or weakened; nothing is committed. Does the Contract of the step ask for it?\n"
+            print("\n".join(found))
+            print("WARN: tests were removed or weakened; nothing is committed. Did the Contract of the step ask for it before the subagent started?\n"
                   "- yes: wv done --tests-ok \"<why>\" (the reason and the list go into the final report)\n"
                   "- no: send it back to the subagent of that step, then wv done")
             return WARN
-        notes.append(f"tests changed ({a.tests_ok}): " + "; ".join(found[:10]))
+        notes.append(f"tests changed ({a.tests_ok}): " + "; ".join(found))
     gap = re.search(r"NOT CHECKED: ([^(]+)\(", out)
     if gap and full:
         notes.append(f"not checked: {gap[1].strip()}")

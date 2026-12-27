@@ -496,6 +496,22 @@ class ReviewRoundTests(WaveCase):
         self.assertIn("wv finish", self.note())
         self.assertNotIn("wv review", self.note())
 
+    def test_every_weakened_test_is_in_the_report(self):
+        self.start(branch=None)
+        self.put("tests/test_x.py", "".join(f"def test_{i:02}():\n    assert {i}\n\n\n" for i in range(1, 31)))
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "test: x")
+        git(self.repo, "switch", "-q", "-c", "feat/demo")
+        self.apply(plan(step(1, "tests/test_x.py")))
+        self.wv("next")
+        self.put("tests/test_x.py", "def test_new():\n    assert 1\n")
+        out = self.wv("done", rc=2)
+        self.wv("done", "--tests-ok", "the contract replaces them")
+        report = self.wv("finish")
+        for i in range(1, 31):
+            self.assertIn(f"test_{i:02}", out)
+            self.assertIn(f"test_{i:02}", report)
+
 
 class FinishGrantTests(WaveCase):
     """What `wv finish` says about merge and push: only an approval of this very session that has not expired counts."""
