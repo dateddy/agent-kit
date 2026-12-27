@@ -1674,6 +1674,12 @@ class AttackTests(unittest.TestCase):
         self.git("switch", "-q", "feat/x")
         self.addCleanup(self.git, "switch", "-q", "main")
         self.kinds("ask", "git switch - && git commit -m x", "git checkout - && git commit -m x")
+        self.kinds("ask", "git switch @{-1} && git commit -m x", "git checkout @{-1} && git commit -m x", "git switch '@{-1}' && git commit -m x")
+        self.git("switch", "-q", "-c", "feat/z")  # main is now two switches back
+        self.addCleanup(self.git, "branch", "-D", "feat/z")
+        self.addCleanup(self.git, "switch", "-q", "main")
+        self.kinds("ask", "git switch @{-2} && git commit -m x")
+        self.kinds("allow", "git switch - && git commit -m x", "git switch @{-1} && git commit -m x", "git switch @{-99} && git commit -m x")
 
     def test_checkout_looks_for_the_branch_in_the_judged_repository(self):
         """`release/only-here` exists there and not in the repository the tests run in."""
