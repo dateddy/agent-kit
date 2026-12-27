@@ -36,9 +36,10 @@ The kit was attacked on purpose, by its own new procedure: suspected holes were 
 - `wv show` works before `pl apply`. After `wv finish` the task note no longer sends the next session back to the review.
 - `ruff check .` in a project no longer reports (and with `--fix` rewrites) the files of the kit: 119 findings in a small project.
 - `pl check` WARNs when the branch starts from another one that is not merged, and gives the `Base:` line. Before, `/auto` found that out after the first wave, and `wv done` sent the work back to a subagent that had done nothing wrong.
+- Branches whose names differ only by accents, such as `feat/tìm` and `feat/tím`, shared one note and one plan. A name with letters outside ASCII now gets a short hash in its file names ([keeping-notes](docs/reference.md#keeping-notes)); ASCII names keep their files.
 - Text with line breaks could forge an entry in `decisions.md` or tick a step. `nt` writes LF on Windows.
 
-**Migration:** run `install.py` with your usual flags and restart Claude Code. Two things may stop you that did not before: a plan whose `Tests:` name tests nobody wrote, and a commit with a key in `notes/`.
+**Migration:** run `install.py` with your usual flags and restart Claude Code. Two things may stop you that did not before: a plan whose `Tests:` name tests nobody wrote, and a commit with a key in `notes/`. If a branch with an accented name is open, its note and plan are not found under the new file name: `nt task --goal "…"` on the branch prints the new name; move the content of the old `.md` there and rename the old `.plan.md` to match. Check whose content it is first, since two branches may have written to the same file.
 
 ## 0.7.0
 
