@@ -1675,6 +1675,13 @@ class AttackTests(unittest.TestCase):
         self.addCleanup(self.git, "switch", "-q", "main")
         self.kinds("ask", "git switch - && git commit -m x", "git checkout - && git commit -m x")
 
+    def test_checkout_looks_for_the_branch_in_the_judged_repository(self):
+        """`release/only-here` exists there and not in the repository the tests run in."""
+        self.git("branch", "release/only-here", "main")
+        self.addCleanup(self.git, "branch", "-D", "release/only-here")
+        self.kinds("ask", "git checkout release/only-here && git commit -m x")
+        self.kinds("allow", "git checkout a.py && git commit -m x")
+
 
 class WrapperTests(unittest.TestCase):
     """guard-git.sh picks the interpreter: python3, python, py -3; the Microsoft Store stub (WindowsApps) is skipped."""
