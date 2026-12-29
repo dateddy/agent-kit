@@ -2,7 +2,12 @@ name: selftest
 
 on:
   push:
+    branches: [master]
   pull_request:
+
+concurrency:  # a new commit on a PR stops the run of the old one; runs on master are never stopped
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
