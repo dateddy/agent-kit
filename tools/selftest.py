@@ -27,6 +27,8 @@ KIT = Path(__file__).resolve().parent.parent
 SK = KIT / "skills"
 SCRIPTS = {
     "pl": KIT / "scripts/plan.py",
+    "wv": KIT / "scripts/wave.py",
+    "wt": KIT / "scripts/worktree.py",
     "nt": SK / "keeping-notes/scripts/notes.py",
     "gk": KIT / "scripts/gitkit.py",
     "vf": KIT / "scripts/verify.py",
@@ -211,17 +213,17 @@ def a3c(t: T):
 FAKE_KEY = "sk-" + "a" * 24  # built at runtime so this file never trips the kit's own scan
 
 
-@scenario("A4", "scan --staged ignores kit-managed notes/, still blocks a key in src/")
+@scenario("A4", "scan --staged blocks a key in src/ and in the committed notes, ignores the kit's own scripts")
 def a4(t: T):
     d = t.repo("a4")
-    t.write(d, {"notes/decisions.md": f"# Decisions\nkey = \"{FAKE_KEY}\"\n"})
-    git(d, "add", "-A")
+    t.write(d, {".agentkit/scripts/x.py": f"key = \"{FAKE_KEY}\"\n"})
+    git(d, "add", "-A", "-f")
     code, out = kit("gk", "scan", "--staged", cwd=d)
     check(code == 0, f"kit-managed file should be ignored: exit {code}: {out[:300]}")
-    t.write(d, {"src/cfg.py": f"API_KEY = \"{FAKE_KEY}\"\n"})
+    t.write(d, {"src/cfg.py": f"API_KEY = \"{FAKE_KEY}\"\n", "notes/decisions.md": f"# Decisions\nkey = \"{FAKE_KEY}\"\n"})
     git(d, "add", "-A")
     code, out = kit("gk", "scan", "--staged", cwd=d)
-    check(code == 1 and "src/cfg.py" in out and "notes/" not in out, f"exit {code}: {out[:300]}")
+    check(code == 1 and "src/cfg.py" in out and "notes/decisions.md" in out and ".agentkit/" not in out, f"exit {code}: {out[:300]}")
 
 
 def bench_module():
@@ -345,6 +347,36 @@ def b1d(t: T):
     check("NOTE: dynamic import in x.py:6" in out and "import importlib" not in out, f"text: {out[:300]}")
 
 
+SRC_PACKAGE = {"src/__init__.py": "", "src/parse.py": "X = 1\n", "src/stats.py": "from src.parse import X\n\nY = X\n", "conftest.py": "",
+               "tests/test_stats.py": "import unittest\n\nfrom src.stats import Y\n\n\nclass T(unittest.TestCase):\n    def test_y(self):\n        self.assertEqual(Y, 1)\n"}
+
+
+@scenario("Z5", "zone: src/ that is a package itself (`from src.x import y`) is followed, and vf --affected runs the tests of the importers")
+def zone_src_package(t: T):
+    d = t.repo("z5", files={**SRC_PACKAGE, ".agentkit.json": json.dumps(NO_TOOLS)})
+    for seed in ("src/parse.py", "src.parse", "parse"):
+        _, j, out = zone_json(d, "--zone", seed, "--hops", "1")
+        check([f["path"] for f in j.get("files", [])] == ["src/stats.py"] and j["tests"] == ["tests/test_stats.py"], f"{seed}: {out[:300]}")
+    t.write(d, {"src/parse.py": "X = 2\n"})
+    code, out = kit("vf", "--affected", cwd=d)
+    check(code == 1 and "test_y" in out, f"the change breaks src/stats.py: exit {code}: {out[-400:]}")
+
+
+@scenario("RP1", "paths the agent copies into a shell have forward slashes; two runs in the same second keep both logs")
+def paths_and_logs(t: T):
+    d = t.repo("rp1", files=SRC_PACKAGE)
+    for args in (("rmap", "--symbols", "src\\stats.py" if os.name == "nt" else "src/stats.py"), ("rmap", "--big"), ("run", "--", sys.executable, "-c", "print(1)"),
+                 ("nt", "task", "--goal", "g")):
+        code, out = kit(*args, cwd=d)
+        text = "\n".join(x for x in out.splitlines() if not x.startswith("$ "))
+        check(code == 0 and "\\" not in text, f"{args}: exit {code}: {out[:300]}")
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(6) as ex:
+        outs = list(ex.map(lambda i: kit("run", "--name", "same", "--", sys.executable, "-c", f"print('run {i}')", cwd=d)[1], range(6)))
+    logs = {re.search(r"log: (\S+)", o)[1]: i for i, o in enumerate(outs)}
+    check(len(logs) == 6 and all(f"run {i}" in (d / f).read_text(encoding="utf-8") for f, i in logs.items()), f"logs: {logs}")
+
+
 # ================================================================ B2 affected
 def affected_repo(t: T, name: str) -> Path:
     d = t.repo(name, files={
@@ -373,7 +405,7 @@ def b2a(t: T):
 def b2b(t: T):
     d = affected_repo(t, "r")
     lone = t.sub("lone")
-    for n in ("verify.py", "akcore.py", "plan.py"):
+    for n in ("verify.py", "akcore.py", "plan.py", "guard.py"):
         shutil.copy(KIT / "scripts" / n, lone / n)
     code, out = run([sys.executable, lone / "verify.py", "--affected"], d)
     check(code == 1 and "affected:" in out and "ran the full test stage" in out and "(affected only)" not in out,
@@ -500,8 +532,8 @@ def g1(t: T):
           f"PreToolUse guard-fs: {hooks['PreToolUse']}")
     check(hooks["PostToolUse"][0]["matcher"] == "Edit|Write" and "ruff-fix.sh" in hooks["PostToolUse"][0]["hooks"][0]["command"], "PostToolUse")
     plan_hooks = [(ev, g["hooks"][0]["command"].rsplit(" ", 1)[-1]) for ev in ("PreToolUse", "PostToolUse") for g in hooks[ev]
-                  if g.get("matcher") == "ExitPlanMode" and "plan-hook.sh" in g["hooks"][0]["command"]]
-    check(plan_hooks == [("PreToolUse", "check"), ("PostToolUse", "save")], f"plan hooks: {plan_hooks}")
+                  if g.get("matcher") in ("ExitPlanMode", "AskUserQuestion") and "plan-hook.sh" in g["hooks"][0]["command"]]
+    check(plan_hooks == [("PreToolUse", "check"), ("PostToolUse", "save"), ("PostToolUse", "answers")], f"plan hooks: {plan_hooks}")
     check(hooks["Stop"][0]["hooks"][0]["command"].endswith("verify.sh\" --hook"), "Stop")
     check(not (d / ".claude/settings.json").exists(), "team file written without --team")
     excl = (d / ".git/info/exclude").read_text(encoding="utf-8")
@@ -601,7 +633,7 @@ def g7(t: T):
     check(len(cmds) == 3 and sum("guard-git.sh" in c for c in cmds) == 1 and sum("guard-fs.sh" in c for c in cmds) == 1, f"PreToolUse: {cmds}")
     check(s["hooks"]["PreToolUse"][0]["matcher"] == "Bash|PowerShell", f"the old matcher was not widened: {s['hooks']['PreToolUse'][0]}")
     post = [h["command"] for g in s["hooks"]["PostToolUse"] for h in g["hooks"]]
-    check(sum("ruff-fix.sh" in c for c in post) == 1 and sum("plan-hook.sh" in c for c in post) == 1 and len(post) == 2, f"PostToolUse: {post}")
+    check(sum("ruff-fix.sh" in c for c in post) == 1 and sum("plan-hook.sh" in c for c in post) == 2 and len(post) == 3, f"PostToolUse: {post}")
     check(len(s["hooks"]["Stop"]) == 1, "an old hook was duplicated")
     deny = s["permissions"]["deny"]
     check(deny[0] == "Bash(curl *)" and "Read(~/.ssh/**)" in deny and len(deny) == len(set(deny)), f"deny: {deny}")
@@ -1056,8 +1088,8 @@ def listed_in_agents(d: Path) -> set:
     return set(re.findall(r"`\w+` ((?:skills/[a-z-]+/)?scripts/\w+\.py)", (d / "AGENTS.md").read_text(encoding="utf-8")))
 
 
-ALL_NOW = {"keeping-notes", "debugging-systematically"}
-SHORT_PATHS = {"skills/keeping-notes/scripts/notes.py", "scripts/plan.py", "scripts/verify.py", "scripts/run.py", "scripts/repomap.py"}
+ALL_NOW = {"attack", "auto", "keeping-notes", "debugging-systematically"}
+SHORT_PATHS = {"skills/keeping-notes/scripts/notes.py", "scripts/plan.py", "scripts/wave.py", "scripts/worktree.py", "scripts/verify.py", "scripts/run.py", "scripts/repomap.py"}
 
 
 @scenario("B4", "default install = every skill and the core scripts; every short name in AGENTS.md is a file that runs")
@@ -1080,6 +1112,170 @@ def b4(t: T):
     code, out = kit("install", str(d), cwd=t.base)
     check(code == 0 and skills_in(d) == ALL_NOW, f"re-run changed the set: {sorted(skills_in(d))}")
     check((d / ".gitignore").read_text(encoding="utf-8") == ignore, "re-run changed .gitignore")
+
+
+@scenario("AG1", "subagents: created, updated from a shipped version, an edited one kept with a WARN; token limits only where unset")
+def agents_and_limits(t: T):
+    home = t.sub("home")
+    env = {"HOME": str(home), "USERPROFILE": str(home), "GIT_CONFIG_GLOBAL": os.devnull}
+    d = t.repo("ag")
+    code, out = kit("install", str(d), "--guards", cwd=t.base, env=env)
+    agents = d / ".claude/agents"
+    check(code == 0 and {p.name for p in agents.iterdir()} == {"ak-planner.md", "ak-implementer.md", "ak-reviewer.md"}, f"exit {code}: {out[-400:]}")
+    s = settings_of(d)
+    check(s.get("bashOutputMaxChars") == 12000 and s.get("autoCompactWindow") == 200000 and "limits " in out, f"limits: {sorted(s)}")
+    mine = agents / "ak-implementer.md"
+    mine.write_text("mine\n", encoding="utf-8")
+    s["bashOutputMaxChars"] = 30000
+    (d / ".claude/settings.local.json").write_text(json.dumps(s), encoding="utf-8")
+    code, out = kit("install", str(d), "--guards", cwd=t.base, env=env)
+    check(code == 2 and "WARN keep" in out and mine.read_text(encoding="utf-8") == "mine\n", f"edited agent: exit {code}: {out[-300:]}")
+    check(settings_of(d)["bashOutputMaxChars"] == 30000, "a limit the user chose was changed")
+    code, out = kit("install", str(d), "--force", cwd=t.base, env=env)
+    check(code == 0 and mine.read_text(encoding="utf-8") != "mine\n", f"--force: exit {code}: {out[-300:]}")
+    t.write(home, {".claude/settings.json": json.dumps({"autoCompactWindow": 500000})})
+    d2 = t.repo("ag2")
+    kit("install", str(d2), "--guards", cwd=t.base, env=env)
+    check("autoCompactWindow" not in settings_of(d2), "the project overrides the limit the user set for every project")
+
+
+AUTO_PLAN = """# Plan: two parts and a joiner
+Done when: the tests pass
+
+### Step 1: Add one
+- Files: one.py (new)
+- Contract: ONE = 1
+- Tests: test_total
+- Out of scope: two.py
+- Needs: none
+
+### Step 2: Add two
+- Files: two.py (new)
+- Contract: TWO = 2
+- Tests: test_total
+- Out of scope: one.py
+- Needs: none
+
+### Step 3: Add the total
+- Files: total.py (new), tests/test_total.py (new)
+- Contract: TOTAL = ONE + TWO
+- Tests: test_total
+- Out of scope: one.py, two.py
+- Needs: 1, 2
+"""
+
+
+@scenario("AU1", "an installed repo (without --guards) runs a plan in waves with its own scripts, up to finish")
+def auto_run(t: T):
+    d = t.repo("au")
+    code, out = kit("install", str(d), cwd=t.base)
+    check(code == 0, f"install exit {code}: {out[-300:]}")
+    t.write(d, {".agentkit.json": json.dumps({"notes": {"base_branch": "main"}, "verify": {
+        "tests": f'"{Path(sys.executable).as_posix()}" -m unittest discover -s tests -t .', "lint": False, "format": False, "diff_cover": False}}),
+        "tests/__init__.py": "", "tests/test_base.py": UT_TEST})
+    t.commit(d, "chore: agent-kit")
+    git(d, "switch", "-q", "-c", "feat/total")
+    t.write(d, {"notes/tasks/feat--total.plan.md": AUTO_PLAN})
+    s = d / ".agentkit/scripts"
+
+    def step(name: str, *args, want: str) -> None:
+        code, out = run([sys.executable, s / name, *args], d)
+        check(code == 0 and want in out, f"{name} {args}: exit {code}: {out[-600:]}")
+
+    step("plan.py", "apply", want="OK: 3 step(s)")
+    step("wave.py", "next", want="2 subagents at the same time")
+    t.write(d, {"one.py": "ONE = 1\n", "two.py": "TWO = 2\n"})
+    step("wave.py", "done", want="WAVE 2 · 1 subagent")
+    t.write(d, {"total.py": "from one import ONE\nfrom two import TWO\n\nTOTAL = ONE + TWO\n",
+                "tests/test_total.py": "import unittest\n\nfrom total import TOTAL\n\n\nclass T(unittest.TestCase):\n    def test_total(self):\n"
+                                       "        self.assertEqual(TOTAL, 3)\n"})
+    step("wave.py", "done", want="Every step is done")
+    step("wave.py", "review", want="4 files")
+    step("wave.py", "finish", want="DONE two parts and a joiner")
+    check(len(git(d, "log", "--format=%h", "main..HEAD").split()) == 3, "one commit per step")
+    left = [x for x in git(d, "status", "--porcelain").splitlines() if "__pycache__" not in x]
+    check(not left, f"not committed: {left}")
+
+
+@scenario("AU2", "installed hooks: what the user approves up front is not asked again; what a subagent may not do is put off and listed at the end")
+def auto_approvals(t: T):
+    need_jq()
+    d = guards_repo(t, "au2")
+    t.commit(d, "chore: agent-kit")
+    git(d, "switch", "-q", "-c", "feat/x")
+    hooks = settings_of(d)["hooks"]
+
+    def fire(event: str, tool: str, tool_in: dict, **more) -> tuple[int, str]:
+        """Run the installed hook commands of this tool the way Claude Code does; the first one that says something."""
+        data = {"hook_event_name": event, "tool_name": tool, "tool_input": tool_in, "session_id": "s1", "cwd": str(d), **more}
+        for g in hooks[event]:
+            if tool in g["matcher"].split("|"):
+                p = subprocess.run([bash_exe(), "-c", g["hooks"][0]["command"]], cwd=d, input=json.dumps(data), capture_output=True, text=True,
+                                   encoding="utf-8", errors="replace", env=child_env({"CLAUDE_PROJECT_DIR": d.as_posix()}))
+                if p.returncode or p.stdout.strip():
+                    return p.returncode, p.stdout + p.stderr
+        return 0, ""
+
+    push = {"command": "git push origin --delete old"}
+    code, out = fire("PreToolUse", "Bash", push)
+    check(code == 0 and '"ask"' in out.replace(" ", "").replace("permissionDecision", ""), f"main session is not asked: {code} {out[:300]}")
+    code, out = fire("PreToolUse", "Bash", push, agent_id="a1", agent_type="ak-implementer")
+    check(code == 2 or "deny" in out, f"a subagent is not refused: {code} {out[:300]}")
+    outside = (t.base / "outside" / "x.txt").as_posix()
+    cfg = json.loads((d / ".agentkit.json").read_text(encoding="utf-8"))
+    cfg["fs"]["allow_write"] = []  # the test itself runs in the OS scratch directory
+    (d / ".agentkit.json").write_text(json.dumps(cfg), encoding="utf-8")
+    write = {"file_path": outside, "content": "x"}
+    code, out = fire("PreToolUse", "Write", write)
+    check("ask" in out, f"a write outside the repo is not asked: {code} {out[:300]}")
+    label = f"write:{t.base.as_posix()}/outside/**"
+    q = {"question": "Allow?", "header": "Approvals", "multiSelect": True, "options": [{"label": label, "description": "x"}, {"label": "push:main", "description": "y"}]}
+    code, out = fire("PostToolUse", "AskUserQuestion", {"questions": [q]}, tool_response={"questions": [q], "answers": {"Allow?": label}})
+    check("the user approved" in out and "push:main" not in out, f"answers hook: {code} {out[:300]}")
+    code, out = fire("PreToolUse", "Write", write, agent_id="a1", agent_type="ak-implementer")
+    check(code == 0 and "ask" not in out and "deny" not in out, f"approved, but still stopped: {code} {out[:300]}")
+    log = (d / ".agentkit/state/deferred.jsonl").read_text(encoding="utf-8").splitlines()
+    check(len(log) == 1 and "ak-implementer" in log[0], f"put off: {log}")
+    check(".agentkit/state" not in git(d, "status", "--porcelain"), "the state files show up in git")
+
+
+@scenario("TR1", "an installed repo: a worktree with hooks that work, a plan and a commit in it, and the clean-up after the merge")
+def worktrees(t: T):
+    need_jq()
+    d = guards_repo(t, "tr1")
+    code, out = kit("install", str(d), "--guards", "--git-hooks", cwd=t.base)
+    check(code == 0, f"install --git-hooks exit {code}: {out[-300:]}")
+    git(d, "switch", "-q", "-c", "chore/kit")
+    t.commit(d, "chore: agent-kit")
+    wt = [sys.executable, d / ".agentkit/scripts/worktree.py"]
+    code, out = run([*wt, "new", "feat/total"], d)
+    check(code == 1 and "--from chore/kit" in out, f"main has no kit yet: exit {code}: {out}")
+    git(d, "switch", "-q", "main")
+    git(d, "merge", "-q", "--no-ff", "chore/kit", "-m", "Merge branch 'chore/kit'")
+    code, out = run([*wt, "new", "feat/total"], d)
+    tree = d.parent / "tr1-total"
+    check(code == 0 and tree.is_dir(), f"new: exit {code}: {out}")
+    hook = settings_of(tree)["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+
+    def ask_hook(command: str) -> str:
+        call = json.dumps({"session_id": "s", "cwd": str(tree), "tool_name": "Bash", "tool_input": {"command": command}})
+        p = subprocess.run([bash_exe(), "-c", hook], cwd=tree, input=call, capture_output=True, text=True, encoding="utf-8",
+                           env=child_env({"CLAUDE_PROJECT_DIR": tree.as_posix()}))
+        return "ask" if '"ask"' in p.stdout else f"exit {p.returncode}"
+
+    check(ask_hook(f'git -C "{d.as_posix()}" merge --no-ff feat/total') == "ask", "the hook in the worktree asks before a merge into main")
+    check(ask_hook("git push --force origin main") == "exit 2", "the hook in the worktree blocks a force push")
+    check(ask_hook('git commit -m "feat: x"') == "exit 0", "a commit in the worktree passes")
+    t.write(tree, {"one.py": "ONE = 1\n", "notes/tasks/feat--total.md": "# note\n"})
+    git(tree, "add", "one.py")
+    check(run(["git", "commit", "-m", "no type"], tree)[0] != 0, "the commit-msg hook runs in the worktree")
+    check(run(["git", "commit", "-m", "feat: add one"], tree)[0] == 0, "a good commit passes")
+    code, out = run([*wt, "done", "feat/total"], d)
+    check(code == 1 and "not merged" in out and tree.is_dir(), f"done before the merge: exit {code}: {out}")
+    git(d, "merge", "-q", "--no-ff", "feat/total", "-m", "Merge branch 'feat/total'")
+    code, out = run([*wt, "done", "feat/total"], d)
+    check(code == 0 and not tree.exists() and (d / "one.py").exists() and (d / "notes/tasks/feat--total.md").exists(), f"done: exit {code}: {out}")
+    check("feat/total" not in git(d, "branch"), "the branch is gone")
 
 
 @scenario("B5", "--with was removed in 0.5.0: any value exits 1, names the CHANGELOG and writes nothing")
@@ -1230,6 +1426,7 @@ def migrate_050(t: T):
                                                "- Tests: test_a\n- Out of scope: b.py\n"})
     code, out = run([sys.executable, d / ".agentkit/skills/writing-plans/scripts/plan.py", "apply"], d)
     check(code == 0, f"0.5.0 pl apply: {out[-300:]}")
+    (d / "CLAUDE.md").write_text((d / "CLAUDE.md").read_text(encoding="utf-8") + "\nOur own rule.\n", encoding="utf-8")  # one nobody edited is refreshed: MG11
     code, out = kit("install", str(d), "--guards", cwd=t.base)
     check(code == 0, f"upgrade exit {code}: {out[-500:]}")
     check("CLAUDE.md still mentions /task" in out, f"no NOTE about the removed /task in CLAUDE.md: {out[-500:]}")
@@ -1303,6 +1500,38 @@ def migrate_between_releases(t: T):
     code, out = kit("install", str(d), cwd=t.base)
     check(code == 0 and "WARN keep" not in out, f"upgrade exit {code}: {out[-500:]}")
     check(skills_in(d) == ALL_NOW, f"skills: {sorted(skills_in(d))}")
+
+
+@scenario("LN1", "a plain `ruff check .` in the project reports the project's files and none of the kit's")
+def kit_files_stay_out_of_ruff(t: T):
+    check(shutil.which("ruff") is not None, "ruff not found")
+    d = t.repo("ln1", files={"src/a.py": "import os\n", "pyproject.toml": '[tool.ruff.lint]\nselect = ["ALL"]\n'})
+    code, out = kit("install", str(d), "--guards", "--git-hooks", cwd=t.base)
+    check(code == 0, f"install exit {code}: {out[-300:]}")
+    code, out = run(["ruff", "check", ".", "--output-format", "concise"], d)
+    files = {m[1].replace("\\", "/") for m in re.finditer(r"^(\S+?\.py):\d", out, re.M)}
+    check(code == 1 and files == {"src/a.py"}, f"exit {code}: {sorted(files)}")
+    copy = real_copy(d, "keeping-notes")  # as on Windows, where ruff has left its cache in it
+    t.write(copy, {"scripts/.ruff_cache/CACHEDIR.TAG": "x", "scripts/__pycache__/notes.pyc": "x"})
+    code, out = kit("install", str(d), cwd=t.base)
+    check(code == 0 and "WARN" not in out, f"a cache counts as an edit of the user: exit {code}: {[x for x in out.splitlines() if 'WARN' in x]}")
+    check(not [p for p in (d / ".agentkit/skills").rglob(".ruff_cache")], "a cache of the kit's folder was installed")
+    (d / ".agentkit/ruff.toml").write_text("# mine\n", encoding="utf-8")
+    kit("install", str(d), cwd=t.base)
+    check((d / ".agentkit/ruff.toml").read_text(encoding="utf-8") == "# mine\n", "a changed ruff.toml was overwritten")
+
+
+@scenario("MG11", "an upgrade refreshes a CLAUDE.md nobody edited; an edited one is kept, with a NOTE when it lacks the new commands")
+def claude_md_refresh(t: T):
+    new = (KIT / "templates" / "CLAUDE.md").read_text(encoding="utf-8")
+    old = run(["git", "show", "v0.5.0:templates/CLAUDE.md"], KIT)[1]
+    check("/auto" in new and old and "/auto" not in old, "the test needs two versions of the template")
+    for name, text, want, note in (("same", old, new, False), ("crlf", old.replace("\n", "\r\n"), new, False), ("mine", old + "\nMy rule.\n", old + "\nMy rule.\n", True)):
+        d = t.repo(f"mg11-{name}")
+        (d / "CLAUDE.md").write_bytes(text.encode("utf-8"))
+        code, out = kit("install", str(d), cwd=t.base)
+        check(code == 0 and (d / "CLAUDE.md").read_bytes().decode("utf-8") == want, f"{name}: exit {code}: CLAUDE.md is not as expected")
+        check(("does not mention /auto" in out) == note, f"{name}: NOTE {'missing' if note else 'without need'}: {out[-500:]}")
 
 
 @scenario("MG6", "a second upgrade run changes nothing")
@@ -1553,7 +1782,7 @@ def v(t: T):
 # ================================================================ H every script answers --help
 @scenario("H", "every script answers --help with exit 0 under a cp1252 console")
 def h(t: T):
-    scripts = sorted([*SK.glob("*/scripts/*.py"), *(SCRIPTS[n] for n in ("pl", "vf", "rmap", "run")),
+    scripts = sorted([*SK.glob("*/scripts/*.py"), *(SCRIPTS[n] for n in ("pl", "wv", "wt", "vf", "rmap", "run")),
                       *(KIT / "tools").glob("*.py"), *(KIT / "tools" / "bench").glob("*.py")])
     check(len(scripts) >= 10, f"found only {len(scripts)} scripts")
     bad = []

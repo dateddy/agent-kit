@@ -28,12 +28,14 @@ t_ff_only_into_main_blocked() {
   assert_contains "$ERR" "git log --first-parent --merges -5 main --oneline" "same message from stdin JSON"
 }
 
-t_no_ff_allowed() {
+t_no_ff_asks() {
   feature
   arg git merge --no-ff feat/x -m "feat: merge"
-  assert_silent
+  assert_eq ask "$(printf '%s' "$OUT" | jq -r .hookSpecificOutput.permissionDecision)" "decision"
   hook "git merge --no-ff feat/x"
-  assert_silent
+  assert_eq 0 "$RC" "hook rc"
+  assert_eq ask "$(printf '%s' "$OUT" | jq -r .hookSpecificOutput.permissionDecision)" "hook decision"
+  assert_contains "$OUT" "changes protected branch 'main'" "reason"
 }
 
 t_plain_merge_into_main_blocked() {
@@ -204,7 +206,7 @@ t_detached_head_not_protected() {
 }
 
 case_run "--ff-only into main is blocked (arg + stdin JSON)" t_ff_only_into_main_blocked
-case_run "--no-ff is allowed" t_no_ff_allowed
+case_run "--no-ff into main asks: the merge is the user's decision" t_no_ff_asks
 case_run "plain merge into main is blocked" t_plain_merge_into_main_blocked
 case_run "--squash is always blocked" t_squash_always_blocked
 case_run "merge on a feature branch is allowed" t_merge_on_feature_branch_allowed

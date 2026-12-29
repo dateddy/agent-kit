@@ -94,7 +94,7 @@ Out of scope: everything else
 - Files: src/a.py, tests/test_a.py (new)
 - Contract: parse(s) -> int
   invariant: result is positive
-- Tests: test_parse_ok, test_parse_zero
+- Tests: the stub of pytest stands in for them
 - Out of scope: src/b.py
 - Verify: pytest tests/test_a.py
 
@@ -102,7 +102,7 @@ Out of scope: everything else
 - Mode: pipeline
 - Files: src/b.py, src/a.py
 - Contract: write(n) -> None
-- Tests: test_write
+- Tests: the stub again
 - Out of scope: src/a.py signatures
 EOF
   {

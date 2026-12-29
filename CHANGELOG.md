@@ -3,6 +3,76 @@
 Notable changes to agent-kit, newest first. Versions follow semver 0.x (`VERSION`); the section before 0.3 predates versioning.
 Links point at the section that documents the feature ([README.md](README.md) or [docs/reference.md](docs/reference.md)).
 
+## 0.8.0
+
+The kit was attacked on purpose, by its own new procedure: suspected holes were reproduced, kept as tests, and closed. Commits on a task branch are free; whatever changes `main` is your decision.
+
+**Added**
+- Skill `attack` (`/attack`): try to break finished work, keep every hole as a failing test, fix the cause, go again ([attack](docs/reference.md#attack)). `AGENTS.md` asks for a short form of it before a task is reported as done.
+- `/auto`: the reviewer now tries to break the branch and reproduces what it finds. The test of a finding is written before the fix; a second `wv review` shows only the fixes.
+- `vf` fails when a test that a finished step names under `Tests:` does not exist.
+- `wt new <branch>` and `wt done <branch>` (`worktree.py`): a folder and a branch per task that has the guard hooks, and a clean-up after the merge that refuses to lose anything ([worktrees](docs/reference.md#worktrees)).
+- `vf --since <commit>`, config `fs.ask_write`, approval form `merge:<branch>`.
+- `AGENTS.md` and `CLAUDE.md` for work on the kit itself, and `tools/check.py`, which runs all of its checks at the same time.
+
+**Changed**
+- Merging into a protected branch asks, also with `--no-ff` (it used to pass); approve it in advance with `merge:main`. The other ways to move such a branch ask too: cherry-pick, revert, rebase, reset, `branch -f`, `update-ref`, `fetch . x:main`, `gh pr merge`. `git.protected_commit: "allow"` switches these questions off.
+- Subagents may commit on a task branch. While several share the tree they have to name their files.
+- `git worktree remove` asks when files that git ignores, such as data or `.env`, are only in that worktree. Git deletes them without a word.
+- The agent asks before it changes the guards' own files and settings, or writes in `.git/`.
+- The committed notes are scanned for secrets; before, `notes/` was left out.
+- `pl check` blocks `Files: .` and paths outside the repository.
+
+**Fixed**
+- `vf` forgot a weakened test as soon as it was committed, and the push never saw one. Test changes in earlier commits of the branch are now listed, and `wv done` judges what subagents committed. Tests renamed so that they never run, moved test files, `SkipTest`, `importorskip`, `--deselect` and `.only` count too. A user's `diff.noprefix` or a `-diff` attribute hid everything.
+- The secret scan missed `OPENAI_API_KEY = "…"`, keys in JSON, encrypted private keys, GitHub fine-grained, GitLab, Stripe and npm tokens, every file with a non-ASCII name, everything under `diff.noprefix`, and a large file that was deleted after `git add`.
+- Guard: commands behind `timeout`, `nice`, `xargs`, a line continuation, a here-string, `echo … | bash` or a git alias were not judged. `rm -rf .git`, `find -delete`, `git checkout <changed file>`, `cat .en*` and `git show HEAD:.env` passed. So did `vf; git commit`, which commits whatever the verdict is.
+- Guard: `vf || true` and `vf; echo done` passed, so a failed check looked like success. They are blocked now, in PowerShell too; `vf || echo FAIL` and `vf; echo "exit $?"` pass.
+- Guard: `git switch @{-1}` was not recognised as a switch back, and after `git switch -` or `git checkout <branch>` the branch was looked up in the directory the guard ran in, not in the repository of the command, so a commit on `main` could pass.
+- Guard: `git switch feat/x && git switch - && git commit` on `main` passed, because `-` was looked up in the history from before the command.
+- An option such as `push:main - no` under the header `Approvals` recorded an approval.
+- `./a.py` and `a.py` counted as two files, so two subagents could get the same one. A plan changed during a wave kept the old steps running.
+- A crash of the guard let the command through; now it asks. A config with a BOM or a block of the wrong type no longer switches settings off or stops `nt` and the git hooks.
+- `rmap --zone` did not see `from src.x import y` when `src/` is a package itself, so `vf --affected` left out the tests of the importers and could pass on a change that breaks them.
+- `rmap`, `run` and `nt` print paths with forward slashes on Windows: Git Bash drops the backslashes of a pasted path. Two `run`s in the same second no longer write one log.
+- An upgrade refreshes a `CLAUDE.md` nobody edited, and says so when an edited one lacks the new commands.
+- `/auto`: fixes made after the second review were never reviewed. They now get one confirming review, whose findings go into the report and not into new steps; `wv finish` names the commits no review has seen ([auto runs](docs/reference.md#auto-runs)).
+- `AGENTS.md` told the agent to wait for your yes on every exit 2, the skill `auto` did not. `AGENTS.md` now names the one exception: `wv done --tests-ok` in an auto run, when the step's Contract asked for the test change before the subagent started. The report lists every changed test; before, it stopped at 10 without a word.
+- `wv next`, `wv done` and the task note name the step that is really next, instead of always `wv review`.
+- `wv finish` names an approval for a merge or a push that you gave in this session, instead of always saying that you have to ask for it.
+- `wv show` works before `pl apply`. After `wv finish` the task note no longer sends the next session back to the review.
+- `ruff check .` in a project no longer reports (and with `--fix` rewrites) the files of the kit: 119 findings in a small project.
+- `pl check` WARNs when the branch starts from another one that is not merged, and gives the `Base:` line. Before, `/auto` found that out after the first wave, and `wv done` sent the work back to a subagent that had done nothing wrong.
+- Branches whose names differ only by accents, such as `feat/tìm` and `feat/tím`, shared one note and one plan. A name with letters outside ASCII now gets a short hash in its file names ([keeping-notes](docs/reference.md#keeping-notes)); ASCII names keep their files.
+- Text with line breaks could forge an entry in `decisions.md` or tick a step. `nt` writes LF on Windows.
+
+**Migration:** run `install.py` with your usual flags and restart Claude Code. Two things may stop you that did not before: a plan whose `Tests:` name tests nobody wrote, and a commit with a key in `notes/`. If a branch with an accented name is open, its note and plan are not found under the new file name: `nt task --goal "…"` on the branch prints the new name; move the content of the old `.md` there and rename the old `.plan.md` to match. Check whose content it is first, since two branches may have written to the same file.
+
+## 0.7.0
+
+One request for a large task, one round of questions, then the work runs by itself: [auto runs](docs/reference.md#auto-runs). The guards and the Stop hook interrupt much less, and the main session carries much less text.
+
+**Added**
+- `/auto <large task>` (skill `auto`) and three subagents, `ak-planner`, `ak-implementer` and `ak-reviewer`, in `.claude/agents/`. The installer keeps a subagent you edited (WARN; `--force` replaces it).
+- `scripts/wave.py` (`wv`): runs the steps of a plan in waves. Independent steps go at the same time, dependent ones in order; each wave is checked, committed one commit per step, and ticked. After three failed checks of a wave the user is asked.
+- Plan fields `Needs:`, `Agent:`, `Commit:` (per step), `Assumptions:` and `Approvals:` (head). Plans without them work as before.
+- Approvals in advance: accepting a plan with `Approvals: push:main`, or picking an option under the question header `Approvals`, lets the guards pass that action for this session.
+- `guard.py stats` and `.agentkit/logs/guard.jsonl`: what the guards asked and blocked.
+- `--guards` sets `bashOutputMaxChars` (12000) and `autoCompactWindow` (200000) in the Claude Code settings file when neither you nor the project has set them.
+- Config: `waves.max_parallel`, `waves.check`, `guards.subagent_ask`.
+
+**Changed**
+- Guard: it follows shell variables, `$TEMP`, `$(mktemp)`, `for` loops and heredocs instead of asking about each. Writing Claude Code's own plans and memory passes. Replaying 2,533 commands of a real project: 218 -> 42 questions, 37 -> 12 blocks; every command that newly passes was looked at.
+- Guard: `vf | tail`, `| tee` and `| cat` at the end of a line pass, because the verdict is the last line. `vf | head`, `vf | grep` and `vf | tail && git commit` are still blocked.
+- Guard: a question raised inside a subagent is refused and listed at the end of the run instead of stopping it (`guards.subagent_ask: "ask"` for the old way).
+- Stop hook: silent while subagents work and when nothing changed since its last PASS; it blocks once per finding; it accepts the files of every step of the plan, not only up to the active one. `vf` on the command line is as strict as before.
+- `pl apply` keeps the tick of a step whose text did not change, also when its number did.
+- The scope check no longer reports Python caches or the kit's own files in `.claude/`.
+- `guard.py` is installed without `--guards` too: `plan.py`, `verify.py` and `wave.py` use it. Without `--guards` no hook calls it.
+- `--user` skips the `auto` skill, which needs a project install.
+
+**Migration:** run `install.py` with your usual flags and restart Claude Code. The rules in `AGENTS.md` are regenerated above the marker; `CLAUDE.md` is yours, so copy the `/auto` line from `templates/CLAUDE.md` if you want it.
+
 ## 0.6.0
 
 Five skills become two. What a script or hook enforces no longer has a skill repeating it; plan mode replaces the planning skill. Always-loaded text (skill descriptions + `AGENTS.md`): about 1450 -> 1420 tokens. The bigger saving is per task: the bodies of `writing-plans` and `verifying-changes` (about 1400 tokens) are no longer loaded.

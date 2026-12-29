@@ -283,5 +283,113 @@ class HookTests(RepoCase):
         self.assertFalse((self.repo / pl.ACCEPTED).exists())
 
 
+WAVES = """# Plan: waves
+Done when: tests pass
+Approvals: push:main, write:~/data/**
+
+### Step 1: One
+- Files: a.py (new)
+- Contract: a
+- Tests: test_a
+- Out of scope: b
+- Needs: none
+- Agent: haiku
+- Commit: feat(a): add a
+
+### Step 2: Two
+- Files: b.py (new)
+- Contract: b
+- Tests: test_b
+- Out of scope: a
+- Needs: 1
+"""
+
+
+class WaveFieldTests(RepoCase):
+    """The optional fields a plan for subagents has: Needs, Agent, Commit and the head's Approvals."""
+
+    def check(self, text):
+        self.write("p.md", text)
+        rc, out, _ = self.run_pl("check", "p.md")
+        return rc, out
+
+    def test_good(self):
+        self.assertEqual(self.check(WAVES)[0], 0)
+        self.assertEqual(self.check(WAVES.replace("Approvals: push:main, write:~/data/**", "Approvals: none"))[0], 0)
+
+    def test_blocks(self):
+        for old, new, say in (("Needs: 1", "Needs: 2", "numbers of earlier steps"), ("Needs: 1", "Needs: 3", "numbers of earlier steps"),
+                              ("Needs: 1", "Needs: the first", "numbers of earlier steps"), ("Agent: haiku", "Agent: gpt", "must be one of"),
+                              ("Commit: feat(a): add a", "Commit: added a", "Conventional Commit")):
+            rc, out = self.check(WAVES.replace(old, new))
+            self.assertEqual(rc, 1, new)
+            self.assertIn(say, out)
+
+    def test_an_approval_nobody_understands_is_a_warning(self):
+        rc, out = self.check(WAVES.replace("push:main", "pushing to main"))
+        self.assertEqual(rc, 2, out)
+        self.assertIn("'pushing to main' is not understood", out)
+
+    def test_step_prints_the_new_fields_only_when_they_are_there(self):
+        self.write("p.md", WAVES)
+        self.assertIn("Agent: haiku", self.run_pl("step", "1", "p.md")[1])
+        self.assertNotIn("Agent:", self.run_pl("step", "2", "p.md")[1])
+
+
+class KeptTickTests(RepoCase):
+    def setUp(self):
+        super().setUp()
+        git(self.repo, "switch", "-q", "-c", "feat/x")
+
+    def ticks(self, text):
+        self.write("notes/tasks/feat--x.plan.md", text)
+        rc, out, err = self.run_pl("apply")
+        self.assertEqual(rc, 0, out + err)
+        return pl.ticked_steps((self.repo / "notes/tasks/feat--x.md").read_text(encoding="utf-8"))
+
+    def tick(self, n):
+        notes = SCRIPTS.parent / "skills/keeping-notes/scripts/notes.py"
+        subprocess.run([sys.executable, str(notes), "task", "--check", str(n)], cwd=self.repo, check=True, capture_output=True)
+
+    def test_an_unchanged_step_keeps_its_tick_also_at_a_new_number(self):
+        self.assertEqual(self.ticks(WAVES), set())
+        self.tick(1)
+        self.assertEqual(self.ticks(WAVES), {1})
+        self.assertEqual(self.ticks(WAVES.replace("Contract: b", "Contract: b2")), {1}, "only step 2 changed")
+        first = "### Step 1: Zero\n- Files: z.py (new)\n- Contract: z\n- Tests: test_z\n- Out of scope: a\n\n"
+        moved = WAVES.replace("Step 2: Two", "Step 3: Two").replace("Needs: 1", "Needs: 2").replace("### Step 1: One", first + "### Step 2: One")
+        self.assertEqual(self.ticks(moved), {2})
+        self.assertEqual(self.ticks(moved.replace("Contract: a", "Contract: other")), set(), "a changed step has to be done again")
+
+
+class ApprovalHookTests(RepoCase):
+    def answers(self, answer, header="Approvals", labels=("push:main", "write:~/data/**")):
+        q = {"question": "What may the run do?", "header": header, "multiSelect": True, "options": [{"label": x, "description": "d"} for x in labels]}
+        data = {"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "session_id": "s1", "cwd": str(self.repo),
+                "tool_input": {"questions": [q]}, "tool_response": {"questions": [q], "answers": {"What may the run do?": answer}}}
+        rc, out, _ = self.run_pl("hook", stdin=json.dumps(data))
+        self.assertEqual(rc, 0)
+        f = self.repo / ".agentkit/state/approvals.json"
+        got = [e["grant"] for e in json.loads(f.read_text(encoding="utf-8"))] if f.exists() else []
+        self.assertEqual(bool(got), "approved" in out)
+        return got
+
+    def test_picked_options_are_recorded(self):
+        self.assertEqual(self.answers("push:main, write:~/data/**"), ["push:main", "write:~/data/**"])
+
+    def test_only_the_picked_one(self):
+        self.assertEqual(self.answers("push:main"), ["push:main"])
+
+    def test_free_text_and_other_questions_approve_nothing(self):
+        self.assertEqual(self.answers("not push:main please"), [])
+        self.assertEqual(self.answers("push:main", header="Storage"), [])
+        self.assertEqual(self.answers("push:other"), [], "a label that was not offered")
+
+    def test_accepting_a_plan_records_its_approvals(self):
+        rc, out, _ = self.hook("PostToolUse", WAVES)
+        self.assertIn("Approved by the user: push:main, write:~/data/**", out)
+        self.assertEqual(rc, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

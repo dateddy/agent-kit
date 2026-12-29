@@ -1,5 +1,5 @@
 # Lint config for the kit's own Python. Run: ruff check tools skills
-# Never run `ruff format` here: the kit's style is not ruff's (FAILURES.md 2026-11-07).
+# Never run `ruff format` here: the kit's style is not ruff's (a hook once rewrote 350 lines that way).
 # 180 = the longest existing line (179); this keeps E501 from forcing a rewrite.
 line-length = 180
 target-version = "py39"

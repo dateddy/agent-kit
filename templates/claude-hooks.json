@@ -23,6 +23,10 @@
       {
         "matcher": "ExitPlanMode",
         "hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.agentkit/scripts/plan-hook.sh\" save"}]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [{"type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR/.agentkit/scripts/plan-hook.sh\" answers"}]
       }
     ],
     "Stop": [

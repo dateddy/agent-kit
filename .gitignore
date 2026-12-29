@@ -5,3 +5,6 @@ __pycache__/
 /bench/
 # agent task notes (personal)
 /notes/tasks/
+# the maintainer's own lists: on disk, not in the repository
+/BACKLOG.md
+/FAILURES.md

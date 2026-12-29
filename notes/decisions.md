@@ -231,3 +231,35 @@ Why: No debug.jsonl on any branch of the kit while FAILURES.md has 8 entries: th
 ## D-0ba9 · 2026-12-23 · trim-e · refactor/trim-skills
 vf says NOTHING VERIFIED (exit 2) when no lint, typecheck or test command ran; hooks and pre-push do not block on it.
 Why: Kept from the 0.5.0 vf when its engine was removed (D-4b92); a run without checks is not a PASS.
+
+## D-bb90 · 2026-12-25 · auto-run · feat/auto-orchestration
+Large tasks run through skill auto: planner subagent, one round of questions, waves of implementer subagents in one work tree, script-made commits, reviewer. The main session only coordinates.
+Why: In real transcripts 207M of 219M cache-read tokens were the main session re-reading its own context.
+
+## D-4b4b · 2026-12-25 · guard-asks · feat/auto-orchestration
+A guard question inside a subagent is refused and listed at the end; what the user approves up front is not asked. BLOCK rules are never lifted by an approval.
+Why: 89 of 127 real asks were about shell variables; 14 were about something that needed the user.
+
+## D-ada5 · 2026-12-25 · verify-pipe · feat/auto-orchestration
+vf piped into tail, tee or cat at the end of a line is allowed; head, grep and any chain on its exit status stay blocked.
+Why: The verdict is the last line; the original failure was a commit chained on the exit status of tail.
+
+## D-b566 · 2026-12-26 · git · feat/auto-orchestration
+Commits on a task branch or worktree are free, for subagents too. Only what changes a protected branch needs the user: commit on it, merge into it (--no-ff as well), push, and every other way to move it. Approval form merge:<branch>.
+Why: The user's rule of 2026-12-26: restrict merge and commit on main only.
+
+## D-72e8 · 2026-12-26 · workflow · feat/auto-orchestration
+Finished work is attacked before it is reported: suspected holes are reproduced, each one becomes a failing test first, then a fix, and the fixes are attacked again. In /auto the reviewer does it (two rounds), elsewhere the skill attack.
+Why: 0.7.0 passed its 222 unit tests, and still judged 100 of the attack commands too mildly; vf, the plan check, the notes and the secret scan had holes too.
+
+## D-8bf1 · 2026-12-26 · repo · feat/auto-orchestration
+BACKLOG.md and FAILURES.md of the kit repo are local files of the maintainer: gitignored, not linked from tracked files. Projects that install the kit keep a committed FAILURES.md, created from templates/FAILURES.md.
+Why: The user wants them tracked on their machine only.
+
+## D-c1d4 · 2026-12-27 · workflow · feat/auto-orchestration
+The kit makes and removes worktrees itself: wt new copies the uncommitted Claude Code settings into the new folder and refuses a base without the kit's scripts; wt done runs only after the merge and refuses while a commit, an uncommitted change or an ignored file would be lost. It never merges.
+Why: git worktree add leaves .claude/settings.local.json behind, so the guards were off there without a word; git worktree remove deletes ignored files the same way. The user asked for both commands on 2026-12-27.
+
+## D-956b · 2026-12-27 · workflow · fix/auto-trial-findings
+/auto: after the two reviews of D-72e8 the last fixes get one confirming review of only that diff; its findings go into the final report, not into new steps, and wv review refuses after it. wv done --tests-ok is the only exit 2 that needs no yes from the user: in an auto run, when the step's Contract asked for the test change before its subagent started; reason and list go into the final report.
+Why: In the first real run a fix made after a review caused a bug itself, and AGENTS.md contradicted the skill about exit 2. A run has to end by itself.

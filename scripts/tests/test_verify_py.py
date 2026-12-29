@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -47,6 +48,8 @@ def git(cwd, *args):
 
 @unittest.skipUnless(HAVE_BASH, "needs bash for the tool stubs")
 class VerifyCase(unittest.TestCase):
+    python = sys.executable  # the interpreter that runs verify.py
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="ak-verify-py-"))
@@ -96,7 +99,7 @@ class VerifyCase(unittest.TestCase):
         e = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"], "STUB_LOG": str(self.log),
              "PYTHONNOUSERSITE": "1",  # and no ruff / pytest / diff-cover from `pip install --user` either
              "PYTHONPATH": str(self.nomod), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, **(env or {})}
-        p = subprocess.run([sys.executable, str(VERIFY), *args], cwd=cwd or self.repo, input=stdin, capture_output=True,
+        p = subprocess.run([str(self.python), str(VERIFY), *args], cwd=cwd or self.repo, input=stdin, capture_output=True,
                            text=True, env=e, encoding="utf-8")
         return p.returncode, p.stdout, p.stderr
 
@@ -278,12 +281,19 @@ class AutoToolTests(VerifyCase):
     """"auto" (the default) runs a stage when its tool exists and SKIPs it when not; true or an explicit tool key means
     required (FAIL when missing); false / null switch it off. Applies to every stage, diff-cover included."""
 
+    @classmethod
+    def setUpClass(cls):
+        """verify also looks for the tools next to its interpreter, where `pip install ruff` puts them: use an empty venv."""
+        super().setUpClass()
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(cls.tmp / "venv")], check=True, capture_output=True)
+        cls.python = cls.tmp / "venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
     def path_with(self, *tools):
         """A PATH holding only python, git, bash and the named stubs: no other ruff / pytest / diff-cover can be found."""
         d = Path(tempfile.mkdtemp(dir=self.tmp))
         for t in tools:
             shutil.copy(self.bin / t, d / t)
-        dirs = [d, Path(sys.executable).parent, Path(shutil.which("git")).parent]
+        dirs = [d, self.python.parent, Path(shutil.which("git")).parent]
         if akcore.find_bash():
             dirs.append(Path(akcore.find_bash()).parent)
         return os.pathsep.join(str(x) for x in dict.fromkeys(dirs))
@@ -597,6 +607,52 @@ PLAN = ("# Plan: demo\nConstraints: none\nDone when: x\nOut of scope: y\n\n### S
         "- Files: src/a.py\n- Contract: c\n- Tests: t\n- Out of scope: o\n")
 
 
+class StopHookTests(VerifyCase):
+    """The Stop hook must not cost a turn when it has nothing new to say."""
+
+    def setUp(self):
+        super().setUp()
+        self.commit(".gitignore", ".agentkit/\n")
+        self.branch()
+        self.commit("src/a.py")
+        self.bad = {"STUB_RUFF_RC": "1"}
+
+    def hook(self, env=None, **data):
+        return self.run_v("--hook", stdin=json.dumps(data), env=env)
+
+    def test_waits_while_subagents_work(self):
+        for kind in ("subagent", "workflow", "teammate"):
+            self.assertEqual(self.hook(self.bad, background_tasks=[{"id": "1", "type": kind}]), (0, "", ""), kind)
+        self.assertEqual(self.calls(), "")
+        self.assertEqual(self.hook(self.bad, background_tasks=[{"id": "1", "type": "shell"}])[0], 2, "a dev server is no reason to wait")
+
+    def test_an_older_claude_code_is_told_by_the_wave_file(self):
+        state = self.repo / ".agentkit/state/run.json"
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({"branch": "feat/y", "running": [1], "updated": time.time()}), encoding="utf-8")
+        self.assertEqual(self.hook(self.bad), (0, "", ""))
+        self.assertEqual(self.hook(self.bad, background_tasks=[])[0], 2, "the list says that nothing runs any more")
+
+    def test_a_finding_blocks_once_until_a_pass(self):
+        self.assertEqual(self.hook(self.bad)[0], 2)
+        rc, _, err = self.hook(self.bad)
+        self.assertEqual(rc, 0)
+        self.assertIn("reported at an earlier stop", err)
+        self.commit("src/b.py")
+        self.assertEqual(self.hook()[0], 0)
+        self.assertEqual(self.hook(self.bad)[0], 0, "same tree as the last pass: not run again")
+        self.commit("src/c.py")
+        self.assertEqual(self.hook(self.bad)[0], 2, "a pass in between makes it news again")
+
+    def test_nothing_changed_since_the_last_pass(self):
+        self.assertIn("VERDICT: PASS", self.hook()[2])
+        n = self.calls()
+        self.assertEqual(self.hook(), (0, "", ""))
+        self.assertEqual(self.calls(), n, "no tool ran")
+        (self.repo / "src/a.py").write_text("y = 22\n", encoding="utf-8")
+        self.assertIn("VERDICT: PASS", self.hook()[2])
+
+
 class ScopeTests(VerifyCase):
     def plan(self, crlf):
         self.branch("feat/x")
@@ -618,6 +674,36 @@ class ScopeTests(VerifyCase):
         self.assertEqual(rc, 1)
         self.assertIn("Out-of-plan file: src/other.py. Log the reason in the decision log or revert.", err)
 
+
+    def test_caches_and_what_the_installer_wrote_are_no_part_of_the_task(self):
+        self.plan(crlf=False)
+        self.commit("src/a.py")
+        for f in ("src/__pycache__/a.cpython-313.pyc", "__pycache__/b.pyc", ".claude/agents/ak-planner.md", ".agentkit/skills/auto/SKILL.md",
+                  ".claude/skills/auto/SKILL.md"):
+            (self.repo / f).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / f).write_text("x", encoding="utf-8")
+        rc, _, err = self.run_v("--stages", "scope")
+        self.assertEqual(rc, 0, err)
+        self.commit(".claude/agents/mine.md")
+        self.assertIn("Out-of-plan file: .claude/agents/mine.md", self.run_v("--stages", "scope")[2])
+
+    def test_steps_that_run_at_the_same_time_are_in_scope(self):
+        self.plan(crlf=False)
+        plan = self.repo / "notes/tasks/feat--x.plan.md"
+        more = "".join(f"\n### Step {n}: S{n}\n- Files: src/s{n}.py (new)\n- Contract: c\n- Tests: t\n- Out of scope: o\n" for n in (2, 3))
+        plan.write_text(PLAN + more, encoding="utf-8")
+        note = self.repo / "notes/tasks/feat--x.md"
+        note.write_text(note.read_text(encoding="utf-8").replace("- [ ] 1. Parse", "- [ ] 1. Parse\n- [ ] 2. S2\n- [ ] 3. S3"), encoding="utf-8")
+        self.commit("src/s3.py")
+        self.assertEqual(self.run_v("--stages", "scope")[0], 1, "step 1 is due, not step 3")
+        self.assertEqual(self.run_v("--hook", "--stages", "scope", stdin="{}")[0], 0, "the Stop hook accepts every file of the plan")
+        state = self.repo / ".agentkit/state/run.json"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps({"running": [1, 3], "updated": time.time()}), encoding="utf-8")
+        self.assertEqual(self.run_v("--stages", "scope")[0], 0, "step 3 is running")
+        state.unlink()
+        note.write_text(note.read_text(encoding="utf-8").replace("- [ ] 3.", "- [x] 3."), encoding="utf-8")
+        self.assertEqual(self.run_v("--stages", "scope")[0], 0, "step 3 is done")
 
     def stacked(self, base=""):
         """feat/child on top of the unmerged feat/parent; the child's plan lists only its own file."""
